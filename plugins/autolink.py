@@ -130,8 +130,12 @@ async def private_message_router(client: Client, msg: Message) -> None:
 
     status = await msg.reply_text("⚡ <b>Generating instant link...</b>", quote=True)
     try:
+        import re as _re
+
         db_short_id = str(Config.DB_CHANNEL_ID).replace("-100", "", 1)
         db_id = None
+        priv_match = _re.search(r"t.me/c/(d+)/(d+)", txt_body)
+
         if (
             msg.forward_from_chat
             and msg.forward_from_chat.id == Config.DB_CHANNEL_ID
@@ -142,6 +146,16 @@ async def private_message_router(client: Client, msg: Message) -> None:
             tail = txt_body.split(f"t.me/c/{db_short_id}/", 1)[1].split()[0].split("?")[0].rstrip("/")
             if tail.isdigit():
                 db_id = int(tail)
+        elif priv_match and not has_media:
+            # Support pasting ANY private channel post link (if Bot is Admin there!)
+            src_cid = int(f"-100{priv_match.group(1)}")
+            src_mid = int(priv_match.group(2))
+            fetched = await client.get_messages(src_cid, src_mid)
+            if fetched and not fetched.empty:
+                _, primary, raw, shortened = await create_single_link(client, fetched, user.id)
+                await status.delete()
+                await send_link_card(msg, primary, raw, shortened, label="Private Channel Auto")
+                return
 
         if db_id:
             payload = f"get_{encode_b64(str(db_id))}"

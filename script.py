@@ -26,11 +26,12 @@ class Script:
         "ℹ️ <b>About This Bot</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "🤖 <b>Bot:</b> @{bot_username}\n"
-        "⚡ <b>Version:</b> <code>v2.1 Pro</code>\n"
-        "🐍 <b>Framework:</b> <code>Pyrofork (Async)</code>\n"
-        "🗄️ <b>Database:</b> <code>Hybrid MongoDB / SQLite</code>\n"
+        "⚡ <b>Version:</b> <code>v2.2 Pro</code>\n"
+        "🚀 <b>Server:</b> <code>High-Speed Cloud</code>\n"
+        "🌐 <b>Language:</b> <code>Tamil &amp; English</code>\n"
+        "🛡️ <b>Status:</b> <code>24/7 Active &amp; Secure</code>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "<i>Fast, secure & automated Telegram file delivery.</i>"
+        "<i>Fast, secure &amp; automated file delivery.</i>"
     )
 
     HELP_TXT = (
@@ -43,14 +44,13 @@ class Script:
     )
 
     ADMIN_TXT = (
-        "👨‍💻 <b>Admin & Support</b>\n"
+        "👨‍💻 <b>Admin &amp; Support</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Need help, broken links, or want <b>💎 VIP Pro Access</b> (No Ads / Direct Files)?\n\n"
         "📩 Contact Admin using the button below or message the bot owner."
     )
 
-    # Optional: put your Telegram username (without @) or full URL for direct contact button
-    # Example: "https://t.me/YourUsername" (Leave "" to just display ADMIN_TXT)
+    # Optional: put your Telegram username URL (e.g. "https://t.me/YourUsername")
     ADMIN_CONTACT_URL = ""
 
     # ------------------------------------------------------------------
@@ -72,6 +72,7 @@ class Script:
         "then click <b>🔄 Try Again</b>."
     )
 
+    # Mode: UNLIMITED PASS VERIFY (Verify once -> unlimited files for X hours)
     VERIFY_REQ_TXT = (
         "🔐 <b>Verification Required!</b>\n\n"
         "Complete a quick 1-step verification to unlock "
@@ -79,13 +80,25 @@ class Script:
         "💎 <i>Tip: Upgrade to VIP Pro to skip verification forever.</i>"
     )
 
+    # Mode: PER-LINK VERIFY (Verify for each clicked link)
+    VERIFY_PER_LINK_REQ_TXT = (
+        "🔐 <b>Quick Link Verification!</b>\n\n"
+        "Click the button below to verify and unlock your file(s) instantly!\n"
+        "💎 <i>Tip: Upgrade to VIP Pro for instant ad-free downloads.</i>"
+    )
+
     VERIFY_SUCCESS_TXT = (
         "✅ <b>Verification Successful!</b>\n"
         "Unlimited fast access unlocked for <b>{expire}</b>."
     )
 
+    VERIFY_PER_LINK_SUCCESS_TXT = (
+        "✅ <b>Verification Successful!</b>\n"
+        "⚡ Sending your file(s) now..."
+    )
+
     # ------------------------------------------------------------------
-    # 4. AUTO-DELETE & CUSTOM CAPTION TEMPLATES
+    # 4. AUTO-DELETE, CANCEL & CUSTOM CAPTION TEMPLATES
     # ------------------------------------------------------------------
     AUTO_DELETE_TXT = (
         "⏳ <b>Important Notice:</b>\n"
@@ -97,6 +110,8 @@ class Script:
         "🗑️ <b>Files Deleted!</b>\n\n"
         "Your files were removed automatically. Click below to get them again."
     )
+
+    CANCEL_TXT = "🚫 <b>Active action cancelled.</b>"
 
     CUSTOM_CAPTION_TXT = (
         "📁 <b>{filename}</b>\n"
@@ -120,19 +135,9 @@ class Script:
     )
 
     # ------------------------------------------------------------------
-    # 7. LOG CHANNEL MESSAGES (Render Deploy / New User / VIP / Ban)
+    # 7. LOG CHANNEL MESSAGES (Simple 1-Line Startup Message!)
     # ------------------------------------------------------------------
-    BOT_STARTED_LOG_TXT = (
-        "🚀 <b>Bot Started Successfully!</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "🤖 <b>Bot:</b> @{bot_username} (<code>{bot_id}</code>)\n"
-        "⚡ <b>Version:</b> <code>v2.1 Pro</code>\n"
-        "🗄️ <b>Database:</b> <code>{db_engine}</code>\n"
-        "🌐 <b>Host / Port:</b> <code>Render / Port {port}</code>\n"
-        "🕒 <b>Started At:</b> <code>{started_at}</code>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "✅ <i>All systems & plugins are online!</i>"
-    )
+    BOT_STARTED_LOG_TXT = "✅ <b>Bot Started Successfully!</b>"
 
     NEW_USER_LOG_TXT = (
         "🆕 <b>New User Started Bot</b>\n"

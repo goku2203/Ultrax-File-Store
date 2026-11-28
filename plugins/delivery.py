@@ -1,7 +1,10 @@
 """
 Ultra-Fast File & Batch Delivery Engine.
-Supports Custom Force-Sub Image, Auto-Delete Force-Sub Prompt on Join,
-VIP Pro Bypass, Verify Prompt Cleanup & Auto-Delete Files.
+Supports:
+  • 3-Mode Shortener: DIRECT | PER-LINK VERIFY (auto-deletes old verify) | UNLIMITED PASS VERIFY
+  • Private Channel Range Batches (any channel where bot is Admin!)
+  • Custom Force-Sub Image + Auto-Delete after Join
+  • Silent Auto-Delete Files (no 'Files Deleted!' message/button by default)
 """
 
 import asyncio
@@ -19,6 +22,7 @@ from helper.database import db
 from helper.utils import (
     FSUB_PROMPT_MSGS,
     VERIFY_PROMPT_MSGS,
+    VERIFY_SUCCESS_MSGS,
     build_caption,
     check_force_sub,
     clear_tracked_prompts,
@@ -35,7 +39,12 @@ from script import Script
 logger = logging.getLogger("FileStoreBot.Delivery")
 
 
-async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
+async def deliver_payload(
+    client: Client,
+    msg: Message,
+    payload: str,
+    verified_once: bool = False,
+) -> None:
     user = msg.from_user
     settings = db.get_settings()
 
@@ -44,13 +53,13 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
         await reply_temp(client, msg, "🚫 <b>You are banned from using this bot.</b>", delay=10)
         return
 
-    # Always clean up any previous Force-Sub prompt when user retries!
+    # Clean up any previous Force-Sub prompt when user retries
     if settings.get("fsub_auto_delete", True):
         await clear_tracked_prompts(client, FSUB_PROMPT_MSGS, user.id)
 
     is_pro = is_admin(user.id) or await db.is_pro_user(user.id)
 
-    # 1) Force-Subscribe Check (with Custom Force-Sub Image + Auto-Delete tracking!)
+    # 1) Force-Subscribe Check (with Custom Force-Sub Image + Auto-Delete tracking)
     skip_fsub = is_pro and bool(settings.get("pro_bypass_fsub", False))
     if not skip_fsub:
         missing = await check_force_sub(client, user.id)
@@ -94,15 +103,22 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
                 FSUB_PROMPT_MSGS.setdefault(user.id, []).append((sent_fsub.chat.id, sent_fsub.id))
             return
 
-    # 2) Shortener Token Verification Mode (VIP Pro Users Bypass Automatically!)
-    if (
-        settings.get("shortener_enabled")
-        and settings.get("shortener_mode") == "verify"
-        and not is_pro
-    ):
-        user_doc = await db.get_user(user.id)
-        if float(user_doc.get("verified_until", 0)) < time.time():
+    # 2) Shortener Verification Gate (PER-LINK mode OR UNLIMITED PASS mode)
+    short_mode = settings.get("shortener_mode", "direct")
+    if settings.get("shortener_enabled") and not is_pro and not verified_once:
+        needs_verify = False
+        if short_mode == "per_link":
+            needs_verify = True
+        elif short_mode == "verify":
+            user_doc = await db.get_user(user.id)
+            if float(user_doc.get("verified_until", 0)) < time.time():
+                needs_verify = True
+
+        if needs_verify:
+            # Auto-delete any previous verify prompt & previous verify success message!
             await clear_tracked_prompts(client, VERIFY_PROMPT_MSGS, user.id)
+            await clear_tracked_prompts(client, VERIFY_SUCCESS_MSGS, user.id)
+
             token = secrets.token_urlsafe(10).replace("-", "").replace("_", "")[:12]
             await db.set_verify_token(user.id, token, payload)
             verify_raw = f"https://t.me/{runtime.bot_username}?start=verify_{token}"
@@ -111,8 +127,13 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
             kb = [[InlineKeyboardButton("🔓 Verify & Unlock Files", url=verify_short)]]
             if settings.get("tutorial_url"):
                 kb.append([InlineKeyboardButton("📺 How to Verify", url=settings["tutorial_url"])])
-            expire_str = format_duration(int(settings.get("verify_expire", 43200)))
-            ver_text = Script.VERIFY_REQ_TXT.format(expire=expire_str)
+
+            if short_mode == "per_link":
+                ver_text = Script.VERIFY_PER_LINK_REQ_TXT
+            else:
+                expire_str = format_duration(int(settings.get("verify_expire", 43200)))
+                ver_text = Script.VERIFY_REQ_TXT.format(expire=expire_str)
+
             sent_ver = await msg.reply_text(
                 ver_text,
                 reply_markup=InlineKeyboardMarkup(kb),
@@ -121,18 +142,26 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
             VERIFY_PROMPT_MSGS.setdefault(user.id, []).append((sent_ver.chat.id, sent_ver.id))
             return
 
-    # 3) Resolve Message IDs
+    # 3) Resolve Source Channel & Message IDs (Supports DB Channel + ANY Private Channel!)
+    source_chat_id: int = Config.DB_CHANNEL_ID
     msg_ids: List[int] = []
     link_doc = await db.get_link(payload)
 
     if link_doc:
-        if link_doc["link_type"] == "batch_range" and len(link_doc["msg_ids"]) == 2:
-            s_id, e_id = link_doc["msg_ids"]
+        ltype = link_doc["link_type"]
+        raw_ids = list(link_doc["msg_ids"])
+        if ltype == "batch_channel_range" and len(raw_ids) == 3:
+            source_chat_id, s_id, e_id = int(raw_ids[0]), int(raw_ids[1]), int(raw_ids[2])
+            if s_id > e_id:
+                s_id, e_id = e_id, s_id
+            msg_ids = list(range(s_id, e_id + 1))
+        elif ltype == "batch_range" and len(raw_ids) == 2:
+            s_id, e_id = int(raw_ids[0]), int(raw_ids[1])
             if s_id > e_id:
                 s_id, e_id = e_id, s_id
             msg_ids = list(range(s_id, e_id + 1))
         else:
-            msg_ids = list(link_doc["msg_ids"])
+            msg_ids = [int(x) for x in raw_ids]
         asyncio.create_task(db.increment_download(payload))
     elif payload.startswith("get_"):
         try:
@@ -161,14 +190,14 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
     for i in range(0, len(msg_ids), 200):
         chunk = msg_ids[i : i + 200]
         try:
-            res = await client.get_messages(Config.DB_CHANNEL_ID, chunk)
+            res = await client.get_messages(source_chat_id, chunk)
             if isinstance(res, Message):
                 res = [res]
             for m in res:
                 if m and not m.empty:
                     fetched_msgs.append(m)
         except Exception as exc:
-            logger.error("DB fetch error: %s", exc)
+            logger.error("Channel fetch error (%s): %s", source_chat_id, exc)
 
     if not fetched_msgs:
         if status_msg:
@@ -176,7 +205,7 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
                 await status_msg.delete()
             except Exception:
                 pass
-        await reply_temp(client, msg, "❌ <b>Files were deleted from storage channel!</b>", delay=10)
+        await reply_temp(client, msg, "❌ <b>Files were deleted or channel access lost!</b>", delay=10)
         return
 
     for idx, src in enumerate(fetched_msgs, start=1):
@@ -209,11 +238,12 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
         await reply_temp(client, msg, "❌ <b>Could not deliver files. Contact admin.</b>", delay=10)
         return
 
-    # 5) Auto-Delete Scheduler
+    # 5) Auto-Delete Scheduler (Silent by default — NO 'Files Deleted' msg/button!)
     if settings.get("auto_delete"):
         delay = max(10, int(settings.get("auto_delete_time", 600)))
         warn_tpl = settings.get("auto_delete_msg", DEFAULT_SETTINGS["auto_delete_msg"])
         after_txt = settings.get("after_delete_msg", DEFAULT_SETTINGS["after_delete_msg"])
+        show_after = bool(settings.get("after_delete_msg_enabled", False))
         try:
             warn_txt = warn_tpl.format(time=format_duration(delay))
         except Exception:
@@ -229,5 +259,6 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
                 delay=delay,
                 after_msg=after_txt,
                 retry_payload=payload,
+                show_after_msg=show_after,
             )
         )

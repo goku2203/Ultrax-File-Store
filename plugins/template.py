@@ -1,7 +1,8 @@
 """
 Movie / File Quality Template Builder (/post, /template).
-Supports 480p, 720p, 1080p + custom qualities, poster photo, inline buttons or links,
-with automatic cleanup of intermediate prompts!
+Supports 480p, 720p, 1080p + custom qualities, poster photo, inline buttons or links.
+Auto-deletes uploaded files immediately after saving them to DB Channel and updates
+the builder dashboard cleanly in-place!
 """
 
 import html
@@ -26,7 +27,9 @@ from helper.utils import (
     generate_bot_link,
     is_admin,
     reply_temp,
+    safe_delete_msg,
     safe_edit,
+    safe_edit_message,
     schedule_delete_msgs,
     store_message_in_db_channel,
 )
@@ -59,7 +62,9 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
         lines.append(f"  • <b>{html.escape(q)}:</b> {icon} {marker}")
 
     if active_q:
-        lines.append(f"\n📤 <i>Send files now to attach under <b>{html.escape(active_q)}</b>!</i>")
+        lines.append(
+            f"\n📤 <i>Send files now for <b>{html.escape(active_q)}</b> (auto-saved &amp; auto-deleted from chat)!</i>"
+        )
     else:
         lines.append("\n👇 <i>Tap a quality button below, then send files for it!</i>")
 
@@ -90,6 +95,21 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
     return "\n".join(lines), InlineKeyboardMarkup(buttons)
 
 
+async def _refresh_or_send_dashboard(
+    client: Client, chat_id: int, user_id: int, state: dict
+) -> None:
+    """Refreshes the existing Template Dashboard in-place to keep chat 100% clutter-free!"""
+    t, kb = build_template_dashboard(user_id)
+    dash_id = state["data"].get("dash_msg_id")
+    if dash_id:
+        ok = await safe_edit_message(client, chat_id, dash_id, False, t, kb)
+        if ok:
+            return
+    dash = await client.send_message(chat_id, t, reply_markup=kb)
+    state["data"]["dash_msg_id"] = dash.id
+    state["data"].setdefault("cleanup_ids", []).append(dash.id)
+
+
 async def generate_final_template_post(client: Client, chat_id: int, user_id: int) -> None:
     state = USER_STATES.pop(user_id, None)
     if not state:
@@ -97,10 +117,9 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
     data = state["data"]
     filled = {q: ids for q, ids in data.get("slots", {}).items() if ids}
 
-    if db.get_settings().get("temp_msg_auto_delete", True):
-        cleanup = data.get("cleanup_ids", [])
-        if cleanup:
-            await delete_message_ids(client, chat_id, cleanup)
+    cleanup = data.get("cleanup_ids", [])
+    if cleanup:
+        await delete_message_ids(client, chat_id, cleanup)
 
     if not filled:
         m = await client.send_message(chat_id, "⚠️ <b>No files added to any quality slot!</b>")
@@ -185,8 +204,17 @@ async def cmd_post_builder(client: Client, msg: Message) -> None:
     )
     USER_STATES[msg.from_user.id] = {
         "mode": "tpl_title",
-        "data": {"title": "", "poster": "", "slots": {}, "active_quality": None, "cleanup_ids": [p.id]},
+        "data": {
+            "title": "",
+            "poster": "",
+            "slots": {},
+            "active_quality": None,
+            "dash_msg_id": None,
+            "cleanup_ids": [p.id],
+        },
     }
+    if db.get_settings().get("temp_msg_auto_delete", True):
+        await safe_delete_msg(msg)
 
 
 @Client.on_callback_query(filters.regex(r"^tpl:"))
@@ -205,7 +233,14 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
         )
         USER_STATES[user_id] = {
             "mode": "tpl_title",
-            "data": {"title": "", "poster": "", "slots": {}, "active_quality": None, "cleanup_ids": [p.id]},
+            "data": {
+                "title": "",
+                "poster": "",
+                "slots": {},
+                "active_quality": None,
+                "dash_msg_id": None,
+                "cleanup_ids": [p.id],
+            },
         }
         return
 
@@ -216,6 +251,7 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
             await cb.answer("Session expired. Use /post", show_alert=True)
             return
         state["data"]["active_quality"] = quality
+        state["data"]["dash_msg_id"] = cb.message.id
         t, kb = build_template_dashboard(user_id)
         await safe_edit(cb, t, kb)
         await cb.answer(f"Selected {quality} — send files now!")
@@ -229,6 +265,7 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
         state["mode"] = "tpl_custom_quality"
         await cb.answer()
         p = await cb.message.reply_text("✨ Send your <b>Custom Quality Label</b> (e.g., <code>4K UHD</code>):")
+        state["data"]["sub_prompt_id"] = p.id
         state["data"].setdefault("cleanup_ids", []).append(p.id)
         return
 
@@ -240,6 +277,7 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
         state["mode"] = "tpl_poster"
         await cb.answer()
         p = await cb.message.reply_text("🖼️ Send a <b>Poster Photo</b> (or /cancel):")
+        state["data"]["sub_prompt_id"] = p.id
         state["data"].setdefault("cleanup_ids", []).append(p.id)
         return
 
@@ -250,10 +288,14 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
 
     if data == "tpl:cancel":
         st = USER_STATES.pop(user_id, None)
-        if st and db.get_settings().get("temp_msg_auto_delete", True):
+        if st:
             await delete_message_ids(client, cb.message.chat.id, st["data"].get("cleanup_ids", []))
-        await safe_edit(cb, "🗑️ <b>Post Template Builder cancelled.</b>")
-        schedule_delete_msgs(client, cb.message.chat.id, [cb.message.id], 5)
+        await safe_delete_msg(cb.message)
+        s = db.get_settings()
+        if s.get("cancel_msg_enabled", True):
+            toast = await client.send_message(cb.message.chat.id, s.get("cancel_msg", "🚫 <b>Cancelled.</b>"))
+            schedule_delete_msgs(client, toast.chat.id, [toast.id], int(s.get("settings_delete_time", 5)))
+        await cb.answer("Cancelled")
 
 
 async def handle_template_state(client: Client, msg: Message, state: dict) -> None:
@@ -270,10 +312,10 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
         if msg.photo:
             state["data"]["poster"] = msg.photo.file_id
         state["mode"] = "tpl_collect"
-        cleanup.append(msg.id)
-        t, kb = build_template_dashboard(user_id)
-        dash = await msg.reply_text(t, reply_markup=kb)
-        cleanup.append(dash.id)
+        # Clean up initial title prompt & admin's title message
+        await delete_message_ids(client, msg.chat.id, cleanup + [msg.id])
+        cleanup.clear()
+        await _refresh_or_send_dashboard(client, msg.chat.id, user_id, state)
         return
 
     if mode == "tpl_custom_quality":
@@ -284,10 +326,9 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
         state["data"]["active_quality"] = q
         state["data"]["slots"].setdefault(q, [])
         state["mode"] = "tpl_collect"
-        cleanup.append(msg.id)
-        t, kb = build_template_dashboard(user_id)
-        dash = await msg.reply_text(t, reply_markup=kb)
-        cleanup.append(dash.id)
+        sub_id = state["data"].pop("sub_prompt_id", None)
+        await delete_message_ids(client, msg.chat.id, [msg.id] + ([sub_id] if sub_id else []))
+        await _refresh_or_send_dashboard(client, msg.chat.id, user_id, state)
         return
 
     if mode == "tpl_poster":
@@ -299,19 +340,23 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
             await reply_temp(client, msg, "❌ Send a Photo or Image URL.", delete_user_msg=True)
             return
         state["mode"] = "tpl_collect"
-        cleanup.append(msg.id)
-        t, kb = build_template_dashboard(user_id)
-        dash = await msg.reply_text(t, reply_markup=kb)
-        cleanup.append(dash.id)
+        sub_id = state["data"].pop("sub_prompt_id", None)
+        await delete_message_ids(client, msg.chat.id, [msg.id] + ([sub_id] if sub_id else []))
+        await _refresh_or_send_dashboard(client, msg.chat.id, user_id, state)
         return
 
     if mode == "tpl_collect":
         active_q = state["data"].get("active_quality")
         if not active_q:
-            await reply_temp(client, msg, "👆 Tap a quality button (<b>480p / 720p / 1080p</b>) first!")
+            await reply_temp(
+                client,
+                msg,
+                "👆 Tap a quality button (<b>480p / 720p / 1080p</b>) first!",
+                delete_user_msg=True,
+            )
             return
+        # Save file safely to DB Channel, then AUTO-DELETE admin's sent file immediately!
         db_id = await store_message_in_db_channel(client, msg)
         state["data"]["slots"].setdefault(active_q, []).append(db_id)
-        t, kb = build_template_dashboard(user_id)
-        dash = await msg.reply_text(t, reply_markup=kb)
-        cleanup.append(dash.id)
+        await safe_delete_msg(msg)
+        await _refresh_or_send_dashboard(client, msg.chat.id, user_id, state)

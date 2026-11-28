@@ -52,40 +52,43 @@ class Config:
 
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
-    # Welcome, Info & Force-Sub Messages (Editable in script.py AND /settings)
+    # Welcome, Info, Cancel & Force-Sub Messages (Editable in script.py AND /settings)
     "start_text": Script.START_TXT,
     "start_pic": "",
     "about_text": Script.ABOUT_TXT,
     "help_text": Script.HELP_TXT,
     "admin_text": Script.ADMIN_TXT,
     "admin_contact_url": Script.ADMIN_CONTACT_URL,
+    "cancel_msg_enabled": True,            # ON/OFF for 'Active action cancelled.'
+    "cancel_msg": Script.CANCEL_TXT,       # Custom text for /cancel confirmation
     "force_sub_text": Script.FORCE_SUB_TXT,
-    "force_sub_pic": "",  # Custom photo/image for Force-Sub prompt!
-    "force_sub_channels": [],  # List of {"id": -100..., "request": False}
+    "force_sub_pic": "",
+    "force_sub_channels": [],
 
     # Comprehensive Auto-Delete Controls
     "auto_delete": True,
     "auto_delete_time": 600,
     "auto_delete_msg": Script.AUTO_DELETE_TXT,
+    "after_delete_msg_enabled": False,     # OFF by default: silent delete (NO 'Files Deleted' msg/btn!)
     "after_delete_msg": Script.AFTER_DELETE_TXT,
-    "verify_success_auto_delete": True,   # Auto-deletes '✅ Verification Successful!'
-    "verify_success_delete_time": 15,     # Seconds before Verify Success vanishes
-    "fsub_auto_delete": True,             # Auto-deletes Force-Sub prompt when user joins!
-    "settings_auto_delete": True,         # Auto-deletes settings prompts + admin sent input/ID!
-    "settings_delete_time": 5,            # Seconds before '✅ Saved!' toast vanishes
-    "temp_msg_auto_delete": True,         # Auto-deletes temp notices/errors/batch upload msgs
+    "verify_success_auto_delete": True,    # Auto-deletes '✅ Verification Successful!'
+    "verify_success_delete_time": 15,
+    "fsub_auto_delete": True,              # Auto-deletes Force-Sub prompt when user joins
+    "settings_auto_delete": True,          # Auto-deletes settings prompts + admin sent input/ID
+    "settings_delete_time": 5,
+    "temp_msg_auto_delete": True,          # Auto-deletes temp notices, template uploads & batch progress
 
     # File Delivery, Caption, Silent Mode & Automation
     "protect_content": False,
     "use_custom_caption": False,
     "custom_caption": Script.CUSTOM_CAPTION_TXT,
     "public_mode": False,
-    "user_reply_enabled": False,          # OFF by default: users get ZERO reaction/msg except /start!
+    "user_reply_enabled": False,           # OFF by default: users get ZERO reaction/msg except /start
     "auto_channel_button": False,
     "pro_bypass_fsub": False,
     "log_channel_id": Config.LOG_CHANNEL_ID,
 
-    # URL Shortener Controls
+    # URL Shortener Controls (3 Modes: "direct" | "per_link" | "verify")
     "shortener_enabled": False,
     "shortener_mode": "direct",
     "shortener_domain": "",

@@ -21,6 +21,7 @@ from helper.database import db
 from helper.utils import (
     USER_STATES,
     VERIFY_PROMPT_MSGS,
+    VERIFY_SUCCESS_MSGS,
     clear_tracked_prompts,
     delete_message_ids,
     format_duration,
@@ -99,38 +100,38 @@ async def cmd_start(client: Client, msg: Message) -> None:
             ),
         )
 
-    if not is_admin(user.id) and await db.is_banned(user.id):
-        await reply_temp(client, msg, "🚫 <b>You are banned from using this bot.</b>", delay=10)
-        return
-
-    args = msg.text.split(maxsplit=1)
-    if len(args) > 1:
-        payload = args[1].strip()
-
-        # Handle Verification Callback (with Auto-Delete control!)
+        # Handle Verification Callback (Supports Per-Link & Unlimited Pass + Previous Verify Auto-Delete!)
         if payload.startswith("verify_"):
             token = payload[7:]
             user_doc = await db.get_user(user.id)
             settings = db.get_settings()
 
-            # Clean up the old 'Verification Required' prompt immediately
+            # Immediately auto-delete any previous verify prompt & previous verify success!
             await clear_tracked_prompts(client, VERIFY_PROMPT_MSGS, user.id)
+            await clear_tracked_prompts(client, VERIFY_SUCCESS_MSGS, user.id)
 
             if user_doc.get("verify_token") and user_doc.get("verify_token") == token:
-                expire = int(settings.get("verify_expire", 43200))
                 pending = user_doc.get("pending_payload", "")
-                await db.mark_verified(user.id, expire)
+                short_mode = settings.get("shortener_mode", "direct")
 
-                ok_msg = await msg.reply_text(
-                    Script.VERIFY_SUCCESS_TXT.format(expire=format_duration(expire))
-                )
-                # Auto-Delete 'Verification Successful!' message (Controlled via /settings!)
+                if short_mode == "per_link":
+                    await db.consume_verify_token(user.id)
+                    ok_text = Script.VERIFY_PER_LINK_SUCCESS_TXT
+                else:
+                    expire = int(settings.get("verify_expire", 43200))
+                    await db.mark_verified(user.id, expire)
+                    ok_text = Script.VERIFY_SUCCESS_TXT.format(expire=format_duration(expire))
+
+                ok_msg = await msg.reply_text(ok_text)
+                VERIFY_SUCCESS_MSGS.setdefault(user.id, []).append((ok_msg.chat.id, ok_msg.id))
+
+                # Auto-Delete 'Verification Successful!' message (Controlled via /settings)
                 if settings.get("verify_success_auto_delete", True):
                     ver_del_sec = max(3, int(settings.get("verify_success_delete_time", 15)))
                     schedule_delete_msgs(client, ok_msg.chat.id, [ok_msg.id], ver_del_sec)
 
                 if pending:
-                    await deliver_payload(client, msg, pending)
+                    await deliver_payload(client, msg, pending, verified_once=True)
                 return
 
             await reply_temp(
@@ -230,31 +231,31 @@ async def cmd_help(client: Client, msg: Message) -> None:
 async def cmd_cancel(client: Client, msg: Message) -> None:
     if not user_replies_allowed(msg.from_user.id):
         return
+    s = db.get_settings()
+    del_on = bool(s.get("settings_auto_delete", True))
     state = USER_STATES.pop(msg.from_user.id, None)
     if state:
-        # Clean up any hanging settings prompt message & /cancel command!
+        # Clean up any hanging prompt or builder messages + /cancel command
+        ids_to_clean = list(state.get("data", {}).get("cleanup_ids", []))
         prompt_id = state.get("data", {}).get("prompt_msg_id")
         if prompt_id:
-            await delete_message_ids(client, msg.chat.id, [prompt_id])
-        await reply_temp(
-            client,
-            msg,
-            "🚫 <b>Active action cancelled.</b>",
-            delete_user_msg=bool(db.get_settings().get("settings_auto_delete", True)),
-        )
+            ids_to_clean.append(prompt_id)
+        if ids_to_clean:
+            await delete_message_ids(client, msg.chat.id, ids_to_clean)
+        if del_on:
+            await safe_delete_msg(msg)
+
+        # Honor Settings ON/OFF toggle & Custom Cancel Message!
+        if s.get("cancel_msg_enabled", True):
+            cancel_txt = s.get("cancel_msg", Script.CANCEL_TXT)
+            toast = await client.send_message(msg.chat.id, cancel_txt)
+            if del_on or s.get("temp_msg_auto_delete", True):
+                schedule_delete_msgs(client, toast.chat.id, [toast.id], int(s.get("settings_delete_time", 5)))
     else:
-        await reply_temp(client, msg, "ℹ️ Nothing active to cancel.", delete_user_msg=True)
-
-
-@Client.on_message(filters.command("ping") & filters.private)
-async def cmd_ping(client: Client, msg: Message) -> None:
-    if not user_replies_allowed(msg.from_user.id):
-        return
-    t0 = time.perf_counter()
-    m = await msg.reply_text("🏓 Pinging...")
-    ms = (time.perf_counter() - t0) * 1000
-    uptime = format_duration(int(time.time() - runtime.start_time))
-    db_mode = "MongoDB ⚡" if db.use_mongo else "SQLite Local ⚡"
+        if del_on:
+            await safe_delete_msg(msg)
+        if s.get("cancel_msg_enabled", True):
+            await reply_temp(client, msg, "ℹ️ Nothing active to cancel.", delete_user_msg=False)
     await m.edit_text(
         f"🏓 <b>Pong!</b> <code>{ms:.1f} ms</code>\n"
         f"⏱️ <b>Uptime:</b> <code>{uptime}</code>\n"

@@ -56,10 +56,10 @@ MAX_SHORTLINK_CACHE = 1000
 INVITE_LINK_CACHE: Dict[Tuple[int, bool], Tuple[str, float]] = {}
 USER_STATES: Dict[int, Dict[str, Any]] = {}
 USER_LOCKS: Dict[int, asyncio.Lock] = {}
-
-# Tracks Force-Sub & Verify prompt messages per user so they auto-delete upon join/verify!
+# Tracks Force-Sub & Verify prompt/success messages per user for instant auto-delete!
 FSUB_PROMPT_MSGS: Dict[int, List[Tuple[int, int]]] = {}
 VERIFY_PROMPT_MSGS: Dict[int, List[Tuple[int, int]]] = {}
+VERIFY_SUCCESS_MSGS: Dict[int, List[Tuple[int, int]]] = {}
 
 
 def get_user_lock(user_id: int) -> asyncio.Lock:
@@ -447,11 +447,14 @@ async def create_single_link(
 
 
 async def create_batch_link(
-    msg_ids: List[int], creator_id: int, is_range: bool = False
+    msg_ids: List[int],
+    creator_id: int,
+    is_range: bool = False,
+    link_type: Optional[str] = None,
 ) -> Tuple[str, str, str, bool]:
     code = f"bat_{secrets.token_urlsafe(7).replace('-', '').replace('_', '')[:10]}"
-    link_type = "batch_range" if is_range else "batch_list"
-    await db.save_link(code, link_type, msg_ids, creator_id)
+    resolved_type = link_type or ("batch_range" if is_range else "batch_list")
+    await db.save_link(code, resolved_type, msg_ids, creator_id)
     primary, raw, shortened = await generate_bot_link(code)
     return code, primary, raw, shortened
 
@@ -584,11 +587,20 @@ async def schedule_auto_delete(
     delay: int,
     after_msg: str,
     retry_payload: str,
+    show_after_msg: bool = False,
 ) -> None:
     try:
         await asyncio.sleep(delay)
-        await delete_message_ids(client, chat_id, sent_msg_ids)
+        to_delete = list(sent_msg_ids)
 
+        # Silent mode (Default): delete both files AND the notice message with NO 'Files Deleted' msg/btn!
+        if not show_after_msg:
+            if notice_msg_id:
+                to_delete.append(notice_msg_id)
+            await delete_message_ids(client, chat_id, to_delete)
+            return
+
+        await delete_message_ids(client, chat_id, to_delete)
         retry_markup = InlineKeyboardMarkup(
             [
                 [

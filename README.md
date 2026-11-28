@@ -1,19 +1,17 @@
-# ⚡ UltraFileStoreBot v2.1 Pro
+# ⚡ UltraFileStoreBot v2.2 Pro
 
-Clean, ultra-fast, modular Telegram File Store Bot with **dedicated `script.py`**, **Full Auto-Delete Suite**, **Silent User Mode**, **Force-Sub Banner Image**, **Log Channel Startup Alerts** & **100% live `/settings` control**.
+Clean, ultra-fast, modular Telegram File Store Bot with **3-Mode URL Shortener**, **Private Channel Batching**, **Silent Auto-Delete**, **Custom `script.py`**, **Auto-Cleaning Post Builder** & **100% live `/settings` control**.
 
-## ✨ What's New in v2.1 Pro
-- **📝 Custom `script.py`:** Edit all bot texts, button labels, About/Help/Admin pages & Log messages in one clean file.
-- **🔇 Silent User Mode (Default ON):** Users only see the clean `/start` page (**My Plan, About, Help, Admin**) — zero unwanted replies/reactions on random messages, links, files, or commands (toggleable in `/settings`).
-- **🖼️ Force-Sub Banner Image + Auto-Delete on Join:** Set a custom Force-Sub photo in `/settings` — once the user joins or requests, the Force-Sub prompt vanishes automatically!
-- **⏱️ Full Auto-Delete Control Panel:**
-  - Files & Warning Notice Auto-Delete
-  - **Verification Success Auto-Delete** (with live ON/OFF & timer)
-  - **Force-Sub Prompt Auto-Delete on Join**
-  - **Settings Prompts + Admin Sent Input/ID Auto-Delete** (updates panel in-place with zero chat clutter!)
-  - **Batch/Template & Temp Notice Auto-Delete**
-- **📋 Log Channel + Render Startup Alert:** Sends **"🚀 Bot Started Successfully!"** to `LOG_CHANNEL_ID` on every Render deploy/restart, plus New User, VIP Pro, Ban & Broadcast logs.
-- **⬅️ Admin Back Button:** Smooth in-place `⬅️ Back` button from Settings/Batch/Stats back to Admin `/start` (works on both Start Photo & Text!).
+## ✨ What's New in v2.2 Pro
+- **🔗 3-Mode URL Shortener (`/settings -> URL Shortener`):**
+  1. **Direct Mode:** Shortens every share link directly.
+  2. **Per-Link Verify Mode:** Requires verification for every clicked link & **auto-deletes previous verify prompts/messages** automatically!
+  3. **Unlimited Pass Verify Mode:** Verify once for X hours of unlimited fast file access.
+- **🔇 Silent File Auto-Delete:** Deletes delivered files & warning notice silently when timer finishes — no `Files Deleted!` text or retry button (toggleable in `/settings -> Auto-Delete`).
+- **🚫 Custom `/cancel` Message & ON/OFF Toggle:** Customize or completely disable `Active action cancelled.` in `/settings -> Messages & Pages` (+ inline Cancel button on prompts).
+- **🎬 Clean Template Builder (`/post`):** Uploaded files for `480p / 720p / 1080p` are auto-deleted from chat right after saving to DB Channel, updating the dashboard in-place.
+- **📡 Any Private Channel `/batch`:** Create instant range or multi-file batches from your **DB Channel OR ANY Private Channel** (just forward or paste `t.me/c/...` links; Bot must be Admin there).
+- **ℹ️ Clean About Page & Simple Startup Log:** Removed technical Framework/Database lines from User About page; Log Channel gets a crisp 1-line **`✅ Bot Started Successfully!`** on Render deploy/restart.
 
 ## 🚀 Render Deploy
 1. Push this project to GitHub.

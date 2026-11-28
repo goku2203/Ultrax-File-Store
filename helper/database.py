@@ -240,6 +240,25 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upd)
 
+    async def consume_verify_token(self, user_id: int) -> None:
+        """Consumes a single-use per-link verify token without setting an unlimited pass."""
+        if self.use_mongo:
+            await self.mongo_db.users.update_one(
+                {"user_id": user_id},
+                {"$set": {"verify_token": "", "pending_payload": ""}},
+            )
+        else:
+            def _upd():
+                cur = self.sqlite_conn.cursor()
+                cur.execute(
+                    "UPDATE users SET verify_token = '', pending_payload = '' WHERE user_id = ?",
+                    (user_id,),
+                )
+                self.sqlite_conn.commit()
+
+            async with self._sqlite_lock:
+                await asyncio.to_thread(_upd)
+
     async def set_pro_user(self, user_id: int, duration_seconds: int) -> float:
         await self.add_user(user_id)
         until = time.time() + duration_seconds if duration_seconds > 0 else 0.0
