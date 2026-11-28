@@ -1,0 +1,7 @@
+pyrofork>=2.3.45
+tgcrypto
+aiohttp
+motor
+dnspython
+python-dotenv
+uvloop; sys_platform != 'win32'

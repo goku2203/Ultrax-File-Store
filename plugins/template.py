@@ -1,0 +1,292 @@
+"""
+Movie / File Quality Template Builder (/post, /template).
+Supports 480p, 720p, 1080p + custom qualities, poster photo, inline buttons or links.
+"""
+
+import html
+import logging
+import secrets
+from typing import Dict, List, Tuple
+
+from pyrogram import Client, filters
+from pyrogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+
+from config import DEFAULT_SETTINGS
+from database import db
+from utils import (
+    USER_STATES,
+    encode_b64,
+    generate_bot_link,
+    is_admin,
+    safe_edit,
+    store_message_in_db_channel,
+)
+
+logger = logging.getLogger("FileStoreBot.Template")
+
+
+def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
+    state = USER_STATES.get(user_id, {})
+    data = state.get("data", {})
+    title = data.get("title", "Untitled")
+    has_poster = bool(data.get("poster"))
+    slots: Dict[str, List[int]] = data.get("slots", {})
+    active_q = data.get("active_quality")
+    qualities = db.get_settings().get("template_qualities", ["480p", "720p", "1080p"])
+    all_quals = list(dict.fromkeys(list(qualities) + list(slots.keys())))
+
+    lines = [
+        "🎬 <b>Post Template Builder</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"📌 <b>Title:</b> {html.escape(title)}",
+        f"🖼️ <b>Poster:</b> {'✅ Attached' if has_poster else '❌ None'}",
+        "",
+        "📂 <b>Quality Slots:</b>",
+    ]
+    for q in all_quals:
+        cnt = len(slots.get(q, []))
+        marker = "👈 <b>ACTIVE (Send files now!)</b>" if q == active_q else ""
+        icon = f"✅ ({cnt} file{'s' if cnt != 1 else ''})" if cnt else "⬜ Empty"
+        lines.append(f"  • <b>{html.escape(q)}:</b> {icon} {marker}")
+
+    if active_q:
+        lines.append(f"\n📤 <i>Send files now to attach under <b>{html.escape(active_q)}</b>!</i>")
+    else:
+        lines.append("\n👇 <i>Tap a quality button below, then send files for it!</i>")
+
+    buttons = []
+    row = []
+    for q in all_quals:
+        cnt = len(slots.get(q, []))
+        prefix = "🟢 " if q == active_q else ("✅ " if cnt else "➕ ")
+        row.append(InlineKeyboardButton(f"{prefix}{q}", callback_data=f"tpl:sel:{q}"))
+        if len(row) == 3:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+
+    buttons.append(
+        [
+            InlineKeyboardButton("✨ Custom Quality", callback_data="tpl:add_custom"),
+            InlineKeyboardButton("🖼️ Set Poster", callback_data="tpl:ask_poster"),
+        ]
+    )
+    buttons.append(
+        [
+            InlineKeyboardButton("🚀 Generate Final Post", callback_data="tpl:finish"),
+            InlineKeyboardButton("🗑️ Cancel", callback_data="tpl:cancel"),
+        ]
+    )
+    return "\n".join(lines), InlineKeyboardMarkup(buttons)
+
+
+async def generate_final_template_post(client: Client, chat_id: int, user_id: int) -> None:
+    state = USER_STATES.pop(user_id, None)
+    if not state:
+        return
+    data = state["data"]
+    filled = {q: ids for q, ids in data.get("slots", {}).items() if ids}
+
+    if not filled:
+        await client.send_message(chat_id, "⚠️ <b>No files added to any quality slot!</b>")
+        return
+
+    s = db.get_settings()
+    allow_sh = bool(s.get("auto_shorten_template", True))
+    title = html.escape(data.get("title", "Untitled"))
+    header_tpl = s.get("template_header", DEFAULT_SETTINGS["template_header"])
+    row_tpl = s.get("template_row", DEFAULT_SETTINGS["template_row"])
+    footer_tpl = s.get("template_footer", DEFAULT_SETTINGS["template_footer"])
+    btn_mode = bool(s.get("template_button_mode", False))
+
+    try:
+        header = header_tpl.format(title=title)
+    except Exception:
+        header = f"🎬 <b>{title}</b>"
+
+    rows_text: List[str] = []
+    inline_buttons: List[List[InlineKeyboardButton]] = []
+    btn_row: List[InlineKeyboardButton] = []
+
+    for quality, msg_ids in filled.items():
+        if len(msg_ids) == 1:
+            payload = f"get_{encode_b64(str(msg_ids[0]))}"
+            await db.save_link(payload, "single", msg_ids, user_id)
+        else:
+            payload = f"bat_{secrets.token_urlsafe(7).replace('-', '').replace('_', '')[:10]}"
+            await db.save_link(payload, "batch_list", msg_ids, user_id)
+
+        primary_url, _, _ = await generate_bot_link(payload, allow_direct_shorten=allow_sh)
+
+        if btn_mode:
+            btn_row.append(InlineKeyboardButton(f"📥 {quality}", url=primary_url))
+            if len(btn_row) == 2:
+                inline_buttons.append(btn_row)
+                btn_row = []
+        else:
+            try:
+                rows_text.append(row_tpl.format(quality=html.escape(quality), link=primary_url))
+            except Exception:
+                rows_text.append(f"📀 <b>{html.escape(quality)}:</b> <a href='{primary_url}'>Download</a>")
+
+    if btn_row:
+        inline_buttons.append(btn_row)
+
+    parts = [header]
+    if rows_text:
+        parts.append("\n".join(rows_text))
+    if footer_tpl:
+        parts.append(footer_tpl)
+
+    final_text = "\n\n".join(parts)
+    markup = InlineKeyboardMarkup(inline_buttons) if inline_buttons else None
+    poster = data.get("poster", "")
+
+    await client.send_message(chat_id, "🎉 <b>Post Ready!</b> Forward the message below:")
+    if poster:
+        try:
+            await client.send_photo(chat_id=chat_id, photo=poster, caption=final_text, reply_markup=markup)
+            return
+        except Exception as exc:
+            logger.warning("Template poster error: %s", exc)
+
+    await client.send_message(
+        chat_id=chat_id, text=final_text, reply_markup=markup, disable_web_page_preview=True
+    )
+
+
+@Client.on_message(filters.command(["post", "template"]) & filters.private)
+async def cmd_post_builder(client: Client, msg: Message) -> None:
+    if not is_admin(msg.from_user.id):
+        await msg.reply_text("🔒 Only admins can use the Post Template Builder.")
+        return
+    USER_STATES[msg.from_user.id] = {
+        "mode": "tpl_title",
+        "data": {"title": "", "poster": "", "slots": {}, "active_quality": None},
+    }
+    await msg.reply_text(
+        "🎬 <b>Post Template Builder Started!</b>\n\n"
+        "✏️ Send the <b>Movie / File Title</b> (e.g., <code>Coolie (2026) Tamil HDRip</code>).\n"
+        "<i>Send /cancel anytime to abort.</i>"
+    )
+
+
+@Client.on_callback_query(filters.regex(r"^tpl:"))
+async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
+    user_id = cb.from_user.id
+    if not is_admin(user_id):
+        await cb.answer("🔒 Admin access required!", show_alert=True)
+        return
+
+    data = cb.data
+    if data == "tpl:start_new":
+        USER_STATES[user_id] = {
+            "mode": "tpl_title",
+            "data": {"title": "", "poster": "", "slots": {}, "active_quality": None},
+        }
+        await cb.answer()
+        await cb.message.reply_text(
+            "🎬 <b>Post Template Builder Started!</b>\n\n"
+            "✏️ Send the <b>Movie / File Title</b> (or /cancel):"
+        )
+        return
+
+    if data.startswith("tpl:sel:"):
+        quality = data.split(":", 2)[2]
+        state = USER_STATES.get(user_id)
+        if not state or state.get("mode") != "tpl_collect":
+            await cb.answer("Session expired. Use /post", show_alert=True)
+            return
+        state["data"]["active_quality"] = quality
+        t, kb = build_template_dashboard(user_id)
+        await safe_edit(cb, t, kb)
+        await cb.answer(f"Selected {quality} — send files now!")
+        return
+
+    if data == "tpl:add_custom":
+        state = USER_STATES.get(user_id)
+        if not state or state.get("mode") != "tpl_collect":
+            await cb.answer("Session expired.", show_alert=True)
+            return
+        state["mode"] = "tpl_custom_quality"
+        await cb.answer()
+        await cb.message.reply_text("✨ Send your <b>Custom Quality Label</b> (e.g., <code>4K UHD</code>):")
+        return
+
+    if data == "tpl:ask_poster":
+        state = USER_STATES.get(user_id)
+        if not state or state.get("mode") != "tpl_collect":
+            await cb.answer("Session expired.", show_alert=True)
+            return
+        state["mode"] = "tpl_poster"
+        await cb.answer()
+        await cb.message.reply_text("🖼️ Send a <b>Poster Photo</b> (or /cancel):")
+        return
+
+    if data == "tpl:finish":
+        await cb.answer("Building post...")
+        await generate_final_template_post(client, cb.message.chat.id, user_id)
+        return
+
+    if data == "tpl:cancel":
+        USER_STATES.pop(user_id, None)
+        await safe_edit(cb, "🗑️ <b>Post Template Builder cancelled.</b>")
+
+
+async def handle_template_state(client: Client, msg: Message, state: dict) -> None:
+    user_id = msg.from_user.id
+    mode = state["mode"]
+
+    if mode == "tpl_title":
+        title = (msg.text or msg.caption or "").strip()
+        if not title:
+            await msg.reply_text("❌ Please send a text title.")
+            return
+        state["data"]["title"] = title
+        if msg.photo:
+            state["data"]["poster"] = msg.photo.file_id
+        state["mode"] = "tpl_collect"
+        t, kb = build_template_dashboard(user_id)
+        await msg.reply_text(t, reply_markup=kb)
+        return
+
+    if mode == "tpl_custom_quality":
+        q = (msg.text or "").strip()
+        if not q:
+            await msg.reply_text("❌ Send a valid quality label.")
+            return
+        state["data"]["active_quality"] = q
+        state["data"]["slots"].setdefault(q, [])
+        state["mode"] = "tpl_collect"
+        t, kb = build_template_dashboard(user_id)
+        await msg.reply_text(t, reply_markup=kb)
+        return
+
+    if mode == "tpl_poster":
+        if msg.photo:
+            state["data"]["poster"] = msg.photo.file_id
+        elif msg.text and msg.text.startswith("http"):
+            state["data"]["poster"] = msg.text.strip()
+        else:
+            await msg.reply_text("❌ Send a Photo or Image URL.")
+            return
+        state["mode"] = "tpl_collect"
+        t, kb = build_template_dashboard(user_id)
+        await msg.reply_text(t, reply_markup=kb)
+        return
+
+    if mode == "tpl_collect":
+        active_q = state["data"].get("active_quality")
+        if not active_q:
+            await msg.reply_text("👆 Tap a quality button (<b>480p / 720p / 1080p</b>) first!")
+            return
+        db_id = await store_message_in_db_channel(client, msg)
+        state["data"]["slots"].setdefault(active_q, []).append(db_id)
+        t, kb = build_template_dashboard(user_id)
+        await msg.reply_text(t, reply_markup=kb)
