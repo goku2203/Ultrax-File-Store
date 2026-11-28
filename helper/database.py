@@ -76,7 +76,6 @@ class Database:
                 )
                 """
             )
-            # Safe migration for existing SQLite files
             for col_sql in (
                 "ALTER TABLE users ADD COLUMN pro_until REAL DEFAULT 0",
                 "ALTER TABLE users ADD COLUMN is_banned INTEGER DEFAULT 0",
@@ -130,6 +129,10 @@ class Database:
             async with self._sqlite_lock:
                 merged.update(await asyncio.to_thread(_fetch))
 
+        # Preserve env LOG_CHANNEL_ID if DB value wasn't set
+        if not merged.get("log_channel_id") and Config.LOG_CHANNEL_ID:
+            merged["log_channel_id"] = Config.LOG_CHANNEL_ID
+
         self._settings_cache = merged
         return merged
 
@@ -155,10 +158,11 @@ class Database:
                 await asyncio.to_thread(_upsert)
 
     # ---------------- USERS, PRO & BANS ----------------
-    async def add_user(self, user_id: int) -> None:
+    async def add_user(self, user_id: int) -> bool:
+        """Adds user if not exists. Returns True if newly inserted (for Log Channel)."""
         now = time.time()
         if self.use_mongo:
-            await self.mongo_db.users.update_one(
+            res = await self.mongo_db.users.update_one(
                 {"user_id": user_id},
                 {
                     "$setOnInsert": {
@@ -173,14 +177,17 @@ class Database:
                 },
                 upsert=True,
             )
-        else:
-            def _ins():
-                cur = self.sqlite_conn.cursor()
-                cur.execute("INSERT OR IGNORE INTO users (user_id, joined_at) VALUES (?, ?)", (user_id, now))
-                self.sqlite_conn.commit()
+            return res.upserted_id is not None
 
-            async with self._sqlite_lock:
-                await asyncio.to_thread(_ins)
+        def _ins() -> bool:
+            cur = self.sqlite_conn.cursor()
+            cur.execute("INSERT OR IGNORE INTO users (user_id, joined_at) VALUES (?, ?)", (user_id, now))
+            inserted = cur.rowcount > 0
+            self.sqlite_conn.commit()
+            return inserted
+
+        async with self._sqlite_lock:
+            return await asyncio.to_thread(_ins)
 
     async def get_user(self, user_id: int) -> Dict[str, Any]:
         if self.use_mongo:

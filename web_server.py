@@ -17,7 +17,7 @@ async def start_web_server() -> web.AppRunner:
         return web.json_response(
             {
                 "status": "running",
-                "version": "2.0-pro",
+                "version": "2.1-pro",
                 "bot": f"@{runtime.bot_username}",
                 "uptime_sec": int(time.time() - runtime.start_time),
             }

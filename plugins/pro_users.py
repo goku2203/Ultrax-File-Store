@@ -1,10 +1,10 @@
 """
 VIP / Premium User Management System.
 Commands:
-  • /addpro <user_id> <duration>  (e.g., /addpro 123456 30d, 12h, 1w, 1mo, lifetime)
+  • /addpro <user_id> <duration>  (e.g., 7d, 1mo, 12h, lifetime)
   • /delpro <user_id>
   • /prolist
-  • /myplan  (Users can check their own VIP & verification status)
+  • /myplan  (Respects User Replies setting; always available via /start My Plan button!)
 """
 
 import time
@@ -13,7 +13,43 @@ from pyrogram import Client, filters
 from pyrogram.types import Message
 
 from helper.database import db
-from helper.utils import format_duration, is_admin, parse_duration
+from helper.utils import (
+    format_duration,
+    is_admin,
+    parse_duration,
+    send_log,
+    user_replies_allowed,
+)
+
+
+async def build_plan_text(user_id: int) -> str:
+    doc = await db.get_user(user_id)
+    now = time.time()
+    pro_until = float(doc.get("pro_until", 0))
+    ver_until = float(doc.get("verified_until", 0))
+
+    if is_admin(user_id):
+        plan_status = "👑 <b>Bot Admin (Unlimited Access)</b>"
+    elif pro_until > now:
+        rem = int(pro_until - now)
+        rem_txt = "Lifetime ♾️" if rem > 86400 * 365 * 10 else format_duration(rem)
+        plan_status = f"💎 <b>VIP Pro Active</b> (Remaining: <code>{rem_txt}</code>)"
+    else:
+        plan_status = "🆓 <b>Free Plan</b>"
+
+    ver_status = (
+        f"✅ Verified (Remaining: <code>{format_duration(int(ver_until - now))}</code>)"
+        if ver_until > now
+        else "❌ Not Verified"
+    )
+
+    return (
+        f"🪪 <b>Your Account Plan</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 <b>User ID:</b> <code>{user_id}</code>\n"
+        f"📦 <b>Plan:</b> {plan_status}\n"
+        f"🔓 <b>Verify Pass:</b> {ver_status}"
+    )
 
 
 @Client.on_message(filters.command("addpro") & filters.private)
@@ -24,12 +60,8 @@ async def cmd_addpro(client: Client, msg: Message) -> None:
     parts = msg.text.split()
     if len(parts) < 3:
         await msg.reply_text(
-            "💎 <b>Usage:</b> <code>/addpro &lt;user_id&gt; &lt;duration&gt;</code>\n\n"
-            "<b>Examples:</b>\n"
-            "• <code>/addpro 123456789 7d</code> (7 days)\n"
-            "• <code>/addpro 123456789 1mo</code> (30 days)\n"
-            "• <code>/addpro 123456789 12h</code> (12 hours)\n"
-            "• <code>/addpro 123456789 lifetime</code>"
+            "💎 <b>Usage:</b> <code>/addpro &lt;user_id&gt; &lt;duration&gt;</code>\n"
+            "Examples: <code>7d</code>, <code>1mo</code>, <code>12h</code>, <code>lifetime</code>"
         )
         return
 
@@ -47,11 +79,15 @@ async def cmd_addpro(client: Client, msg: Message) -> None:
     await db.set_pro_user(target_id, seconds)
     dur_label = "Lifetime ♾️" if parts[2].lower() in ("lifetime", "permanent", "perm", "forever") else format_duration(seconds)
 
-    await msg.reply_text(
+    log_txt = (
         f"💎 <b>VIP Pro Activated!</b>\n"
         f"👤 <b>User:</b> <code>{target_id}</code>\n"
-        f"⏳ <b>Duration:</b> <code>{dur_label}</code>"
+        f"⏳ <b>Duration:</b> <code>{dur_label}</code>\n"
+        f"👮 <b>By Admin:</b> <code>{msg.from_user.id}</code>"
     )
+    await msg.reply_text(log_txt)
+    await send_log(client, log_txt)
+
     try:
         await client.send_message(
             target_id,
@@ -73,7 +109,9 @@ async def cmd_delpro(client: Client, msg: Message) -> None:
         return
     target_id = int(parts[1])
     await db.set_pro_user(target_id, 0)
-    await msg.reply_text(f"✅ Removed VIP Pro access for <code>{target_id}</code>.")
+    txt = f"🗑️ Removed VIP Pro access for <code>{target_id}</code>."
+    await msg.reply_text(txt)
+    await send_log(client, txt)
 
 
 @Client.on_message(filters.command("prolist") & filters.private)
@@ -97,32 +135,6 @@ async def cmd_prolist(client: Client, msg: Message) -> None:
 
 @Client.on_message(filters.command("myplan") & filters.private)
 async def cmd_myplan(client: Client, msg: Message) -> None:
-    user_id = msg.from_user.id
-    doc = await db.get_user(user_id)
-    now = time.time()
-
-    pro_until = float(doc.get("pro_until", 0))
-    ver_until = float(doc.get("verified_until", 0))
-
-    if is_admin(user_id):
-        plan_status = "👑 <b>Bot Admin (Unlimited Access)</b>"
-    elif pro_until > now:
-        rem = int(pro_until - now)
-        rem_txt = "Lifetime ♾️" if rem > 86400 * 365 * 10 else format_duration(rem)
-        plan_status = f"💎 <b>VIP Pro Active</b> (Remaining: <code>{rem_txt}</code>)"
-    else:
-        plan_status = "🆓 <b>Free Plan</b>"
-
-    ver_status = (
-        f"✅ Verified (Remaining: <code>{format_duration(int(ver_until - now))}</code>)"
-        if ver_until > now
-        else "❌ Not Verified"
-    )
-
-    await msg.reply_text(
-        f"🪪 <b>Your Account Plan</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"👤 <b>User ID:</b> <code>{user_id}</code>\n"
-        f"📦 <b>Plan:</b> {plan_status}\n"
-        f"🔓 <b>Verify Pass:</b> {ver_status}"
-    )
+    if not user_replies_allowed(msg.from_user.id):
+        return
+    await msg.reply_text(await build_plan_text(msg.from_user.id))

@@ -1,7 +1,7 @@
 """
 DB Channel Auto-Button Automation.
-When 'Auto Channel Button' is toggled ON in /settings -> Security,
-any new file posted directly in DB_CHANNEL_ID automatically gets a Share/Download button!
+When 'DB Auto-Btn' is toggled ON in /settings -> Security,
+any new file posted directly in DB_CHANNEL_ID gets a Share/Download button!
 """
 
 import asyncio

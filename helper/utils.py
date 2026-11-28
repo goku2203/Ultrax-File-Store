@@ -1,6 +1,6 @@
 """
-Core Utilities: Runtime State, Shortener, Normal + Request Force-Sub,
-1-Tap Copy Link Cards, Duration Parser & Auto-Delete Scheduler.
+Core Utilities: Runtime State, Log Channel Sender, Photo-Aware safe_edit,
+Universal Auto-Delete, Force-Sub & Verify Prompt Cleanup, Shortener & 1-Tap Copy Cards.
 """
 
 import asyncio
@@ -50,12 +50,16 @@ class Runtime:
 
 runtime = Runtime()
 
-# Fast In-Memory Caches & State Machine
+# Fast In-Memory Caches, State Machine & Auto-Delete Trackers
 SHORTLINK_CACHE: OrderedDict[str, str] = OrderedDict()
 MAX_SHORTLINK_CACHE = 1000
-INVITE_LINK_CACHE: Dict[Tuple[int, bool], Tuple[str, float]] = {}  # (chat_id, is_req) -> (url, ts)
+INVITE_LINK_CACHE: Dict[Tuple[int, bool], Tuple[str, float]] = {}
 USER_STATES: Dict[int, Dict[str, Any]] = {}
 USER_LOCKS: Dict[int, asyncio.Lock] = {}
+
+# Tracks Force-Sub & Verify prompt messages per user so they auto-delete upon join/verify!
+FSUB_PROMPT_MSGS: Dict[int, List[Tuple[int, int]]] = {}
+VERIFY_PROMPT_MSGS: Dict[int, List[Tuple[int, int]]] = {}
 
 
 def get_user_lock(user_id: int) -> asyncio.Lock:
@@ -74,8 +78,108 @@ def can_upload(user_id: int) -> bool:
     return is_admin(user_id) or bool(db.get_settings().get("public_mode", False))
 
 
+def user_replies_allowed(user_id: int) -> bool:
+    """Admins always get replies; normal users only if enabled in /settings."""
+    return is_admin(user_id) or bool(db.get_settings().get("user_reply_enabled", False))
+
+
+def get_log_channel_id() -> int:
+    cid = db.get_settings().get("log_channel_id") or Config.LOG_CHANNEL_ID
+    try:
+        return int(cid)
+    except Exception:
+        return 0
+
+
+async def send_log(client: Client, text: str) -> bool:
+    """Sends an HTML log notification to LOG_CHANNEL_ID if configured."""
+    log_cid = get_log_channel_id()
+    if not log_cid:
+        return False
+    try:
+        await client.send_message(
+            chat_id=log_cid,
+            text=text,
+            parse_mode=enums.ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+        return True
+    except Exception as exc:
+        logger.warning("Failed sending log to %s: %s", log_cid, exc)
+        return False
+
+
+async def safe_delete_msg(msg: Optional[Message]) -> None:
+    if not msg:
+        return
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+
+
+async def delete_message_ids(client: Client, chat_id: int, msg_ids: List[int]) -> None:
+    clean_ids = [mid for mid in msg_ids if mid]
+    for i in range(0, len(clean_ids), 100):
+        chunk = clean_ids[i : i + 100]
+        try:
+            await client.delete_messages(chat_id, chunk)
+        except (MessageDeleteForbidden, MessageIdInvalid):
+            pass
+        except FloodWait as fw:
+            await asyncio.sleep(fw.value + 1)
+            try:
+                await client.delete_messages(chat_id, chunk)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+
+def schedule_delete_msgs(
+    client: Client, chat_id: int, msg_ids: List[int], delay: int = 5
+) -> None:
+    """Schedules fire-and-forget auto-deletion of any list of message IDs."""
+    async def _worker():
+        try:
+            await asyncio.sleep(max(1, int(delay)))
+            await delete_message_ids(client, chat_id, msg_ids)
+        except Exception:
+            pass
+
+    asyncio.create_task(_worker())
+
+
+async def reply_temp(
+    client: Client,
+    msg: Message,
+    text: str,
+    delay: Optional[int] = None,
+    delete_user_msg: bool = False,
+    reply_markup: Optional[InlineKeyboardMarkup] = None,
+) -> Message:
+    """Sends a temporary status/confirmation reply and auto-deletes it cleanly."""
+    s = db.get_settings()
+    sent = await msg.reply_text(
+        text, reply_markup=reply_markup, disable_web_page_preview=True
+    )
+    if delete_user_msg:
+        await safe_delete_msg(msg)
+    if s.get("temp_msg_auto_delete", True) or delay is not None:
+        sec = delay if delay is not None else int(s.get("settings_delete_time", 5))
+        schedule_delete_msgs(client, sent.chat.id, [sent.id], sec)
+    return sent
+
+
+async def clear_tracked_prompts(
+    client: Client, store: Dict[int, List[Tuple[int, int]]], user_id: int
+) -> None:
+    entries = store.pop(user_id, [])
+    for chat_id, mid in entries:
+        await delete_message_ids(client, chat_id, [mid])
+
+
 def normalize_fsub_channels(raw_list: List[Any]) -> List[Dict[str, Any]]:
-    """Normalizes Force-Sub entries into [{'id': int, 'request': bool}]."""
     out: List[Dict[str, Any]] = []
     seen = set()
     for item in raw_list or []:
@@ -130,10 +234,9 @@ def format_duration(seconds: int) -> str:
 
 
 def parse_duration(raw: str) -> Optional[int]:
-    """Parses human durations like 30m, 12h, 7d, 1w, 1mo, 1y, lifetime into seconds."""
     s = raw.strip().lower()
     if s in ("lifetime", "permanent", "perm", "forever"):
-        return 86400 * 365 * 50  # 50 years
+        return 86400 * 365 * 50
     m = re.fullmatch(r"(d+)(s|m|min|h|hr|d|w|mo|y)", s)
     if not m:
         return None
@@ -185,23 +288,77 @@ def build_caption(msg: Message, settings: Dict[str, Any]) -> Optional[str]:
         return original or None
 
 
+async def safe_edit_message(
+    client: Client,
+    chat_id: int,
+    message_id: int,
+    is_media: bool,
+    text: str,
+    reply_markup: Optional[InlineKeyboardMarkup] = None,
+    disable_web_page_preview: bool = True,
+) -> bool:
+    """Edits either caption (if message has photo/media) or text cleanly."""
+    try:
+        if is_media:
+            await client.edit_message_caption(
+                chat_id=chat_id,
+                message_id=message_id,
+                caption=text[:1024],
+                reply_markup=reply_markup,
+                parse_mode=enums.ParseMode.HTML,
+            )
+        else:
+            await client.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                reply_markup=reply_markup,
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=disable_web_page_preview,
+            )
+        return True
+    except MessageNotModified:
+        return True
+    except Exception as exc:
+        logger.debug("safe_edit_message error: %s", exc)
+        return False
+
+
 async def safe_edit(
     cb: CallbackQuery,
     text: str,
     reply_markup: Optional[InlineKeyboardMarkup] = None,
     disable_web_page_preview: bool = True,
 ) -> None:
+    """Photo-aware safe_edit: seamlessly edits /start photo captions AND text panels!"""
+    is_media = bool(cb.message and cb.message.media)
     try:
-        await cb.message.edit_text(
-            text=text,
-            reply_markup=reply_markup,
-            parse_mode=enums.ParseMode.HTML,
-            disable_web_page_preview=disable_web_page_preview,
-        )
+        if is_media:
+            await cb.message.edit_caption(
+                caption=text[:1024],
+                reply_markup=reply_markup,
+                parse_mode=enums.ParseMode.HTML,
+            )
+        else:
+            await cb.message.edit_text(
+                text=text,
+                reply_markup=reply_markup,
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=disable_web_page_preview,
+            )
     except MessageNotModified:
         pass
     except Exception as exc:
-        logger.debug("safe_edit error: %s", exc)
+        logger.debug("safe_edit fallback (%s)", exc)
+        try:
+            await cb.message.reply_text(
+                text=text,
+                reply_markup=reply_markup,
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=disable_web_page_preview,
+            )
+        except Exception:
+            pass
 
 
 async def shorten_url(long_url: str, force: bool = False) -> Tuple[str, bool]:
@@ -300,7 +457,6 @@ async def create_batch_link(
 
 
 def make_copy_button(label: str, text_to_copy: str) -> Optional[InlineKeyboardButton]:
-    """Native Telegram 1-Tap Copy Button (supported on Pyrofork 2.3+)."""
     try:
         from pyrogram import types as pyro_types
 
@@ -360,10 +516,6 @@ async def send_link_card(
 
 
 async def check_force_sub(client: Client, user_id: int) -> List[Tuple[str, str, bool]]:
-    """
-    Checks all configured Force-Sub channels concurrently (Normal Join + Request-to-Join!).
-    Returns list of (title, invite_url, is_request_mode) the user still needs to satisfy.
-    """
     if is_admin(user_id):
         return []
 
@@ -375,7 +527,6 @@ async def check_force_sub(client: Client, user_id: int) -> List[Tuple[str, str, 
         chat_id = entry["id"]
         is_req = entry["request"]
 
-        # 1) Check actual membership
         try:
             member = await client.get_chat_member(chat_id, user_id)
             if member.status in (
@@ -393,11 +544,9 @@ async def check_force_sub(client: Client, user_id: int) -> List[Tuple[str, str, 
             logger.warning("Force-Sub error for %s: %s", chat_id, exc)
             return None
 
-        # 2) If Request Mode is enabled, check recorded Join Request!
         if is_req and await db.has_join_request(chat_id, user_id):
             return None
 
-        # 3) Fetch or use cached invite link (Normal or Request-to-Join)
         now = time.time()
         cache_key = (chat_id, is_req)
         cached = INVITE_LINK_CACHE.get(cache_key)
@@ -438,15 +587,7 @@ async def schedule_auto_delete(
 ) -> None:
     try:
         await asyncio.sleep(delay)
-        for i in range(0, len(sent_msg_ids), 100):
-            chunk = sent_msg_ids[i : i + 100]
-            try:
-                await client.delete_messages(chat_id, chunk)
-            except (MessageDeleteForbidden, MessageIdInvalid):
-                pass
-            except FloodWait as fw:
-                await asyncio.sleep(fw.value + 1)
-                await client.delete_messages(chat_id, chunk)
+        await delete_message_ids(client, chat_id, sent_msg_ids)
 
         retry_markup = InlineKeyboardMarkup(
             [

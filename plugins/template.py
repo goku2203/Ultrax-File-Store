@@ -1,6 +1,7 @@
 """
 Movie / File Quality Template Builder (/post, /template).
-Supports 480p, 720p, 1080p + custom qualities, poster photo, inline buttons or links.
+Supports 480p, 720p, 1080p + custom qualities, poster photo, inline buttons or links,
+with automatic cleanup of intermediate prompts!
 """
 
 import html
@@ -20,10 +21,13 @@ from config import DEFAULT_SETTINGS
 from helper.database import db
 from helper.utils import (
     USER_STATES,
+    delete_message_ids,
     encode_b64,
     generate_bot_link,
     is_admin,
+    reply_temp,
     safe_edit,
+    schedule_delete_msgs,
     store_message_in_db_channel,
 )
 
@@ -93,8 +97,14 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
     data = state["data"]
     filled = {q: ids for q, ids in data.get("slots", {}).items() if ids}
 
+    if db.get_settings().get("temp_msg_auto_delete", True):
+        cleanup = data.get("cleanup_ids", [])
+        if cleanup:
+            await delete_message_ids(client, chat_id, cleanup)
+
     if not filled:
-        await client.send_message(chat_id, "⚠️ <b>No files added to any quality slot!</b>")
+        m = await client.send_message(chat_id, "⚠️ <b>No files added to any quality slot!</b>")
+        schedule_delete_msgs(client, chat_id, [m.id], 6)
         return
 
     s = db.get_settings()
@@ -148,7 +158,10 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
     markup = InlineKeyboardMarkup(inline_buttons) if inline_buttons else None
     poster = data.get("poster", "")
 
-    await client.send_message(chat_id, "🎉 <b>Post Ready!</b> Forward the message below:")
+    ready_note = await client.send_message(chat_id, "🎉 <b>Post Ready!</b> Forward the message below:")
+    if s.get("temp_msg_auto_delete", True):
+        schedule_delete_msgs(client, chat_id, [ready_note.id], 8)
+
     if poster:
         try:
             await client.send_photo(chat_id=chat_id, photo=poster, caption=final_text, reply_markup=markup)
@@ -164,17 +177,16 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
 @Client.on_message(filters.command(["post", "template"]) & filters.private)
 async def cmd_post_builder(client: Client, msg: Message) -> None:
     if not is_admin(msg.from_user.id):
-        await msg.reply_text("🔒 Only admins can use the Post Template Builder.")
         return
-    USER_STATES[msg.from_user.id] = {
-        "mode": "tpl_title",
-        "data": {"title": "", "poster": "", "slots": {}, "active_quality": None},
-    }
-    await msg.reply_text(
+    p = await msg.reply_text(
         "🎬 <b>Post Template Builder Started!</b>\n\n"
         "✏️ Send the <b>Movie / File Title</b> (e.g., <code>Coolie (2026) Tamil HDRip</code>).\n"
         "<i>Send /cancel anytime to abort.</i>"
     )
+    USER_STATES[msg.from_user.id] = {
+        "mode": "tpl_title",
+        "data": {"title": "", "poster": "", "slots": {}, "active_quality": None, "cleanup_ids": [p.id]},
+    }
 
 
 @Client.on_callback_query(filters.regex(r"^tpl:"))
@@ -186,15 +198,15 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
 
     data = cb.data
     if data == "tpl:start_new":
-        USER_STATES[user_id] = {
-            "mode": "tpl_title",
-            "data": {"title": "", "poster": "", "slots": {}, "active_quality": None},
-        }
         await cb.answer()
-        await cb.message.reply_text(
+        p = await cb.message.reply_text(
             "🎬 <b>Post Template Builder Started!</b>\n\n"
             "✏️ Send the <b>Movie / File Title</b> (or /cancel):"
         )
+        USER_STATES[user_id] = {
+            "mode": "tpl_title",
+            "data": {"title": "", "poster": "", "slots": {}, "active_quality": None, "cleanup_ids": [p.id]},
+        }
         return
 
     if data.startswith("tpl:sel:"):
@@ -216,7 +228,8 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
             return
         state["mode"] = "tpl_custom_quality"
         await cb.answer()
-        await cb.message.reply_text("✨ Send your <b>Custom Quality Label</b> (e.g., <code>4K UHD</code>):")
+        p = await cb.message.reply_text("✨ Send your <b>Custom Quality Label</b> (e.g., <code>4K UHD</code>):")
+        state["data"].setdefault("cleanup_ids", []).append(p.id)
         return
 
     if data == "tpl:ask_poster":
@@ -226,7 +239,8 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
             return
         state["mode"] = "tpl_poster"
         await cb.answer()
-        await cb.message.reply_text("🖼️ Send a <b>Poster Photo</b> (or /cancel):")
+        p = await cb.message.reply_text("🖼️ Send a <b>Poster Photo</b> (or /cancel):")
+        state["data"].setdefault("cleanup_ids", []).append(p.id)
         return
 
     if data == "tpl:finish":
@@ -235,37 +249,45 @@ async def template_callback_handler(client: Client, cb: CallbackQuery) -> None:
         return
 
     if data == "tpl:cancel":
-        USER_STATES.pop(user_id, None)
+        st = USER_STATES.pop(user_id, None)
+        if st and db.get_settings().get("temp_msg_auto_delete", True):
+            await delete_message_ids(client, cb.message.chat.id, st["data"].get("cleanup_ids", []))
         await safe_edit(cb, "🗑️ <b>Post Template Builder cancelled.</b>")
+        schedule_delete_msgs(client, cb.message.chat.id, [cb.message.id], 5)
 
 
 async def handle_template_state(client: Client, msg: Message, state: dict) -> None:
     user_id = msg.from_user.id
     mode = state["mode"]
+    cleanup = state["data"].setdefault("cleanup_ids", [])
 
     if mode == "tpl_title":
         title = (msg.text or msg.caption or "").strip()
         if not title:
-            await msg.reply_text("❌ Please send a text title.")
+            await reply_temp(client, msg, "❌ Please send a text title.", delete_user_msg=True)
             return
         state["data"]["title"] = title
         if msg.photo:
             state["data"]["poster"] = msg.photo.file_id
         state["mode"] = "tpl_collect"
+        cleanup.append(msg.id)
         t, kb = build_template_dashboard(user_id)
-        await msg.reply_text(t, reply_markup=kb)
+        dash = await msg.reply_text(t, reply_markup=kb)
+        cleanup.append(dash.id)
         return
 
     if mode == "tpl_custom_quality":
         q = (msg.text or "").strip()
         if not q:
-            await msg.reply_text("❌ Send a valid quality label.")
+            await reply_temp(client, msg, "❌ Send a valid quality label.", delete_user_msg=True)
             return
         state["data"]["active_quality"] = q
         state["data"]["slots"].setdefault(q, [])
         state["mode"] = "tpl_collect"
+        cleanup.append(msg.id)
         t, kb = build_template_dashboard(user_id)
-        await msg.reply_text(t, reply_markup=kb)
+        dash = await msg.reply_text(t, reply_markup=kb)
+        cleanup.append(dash.id)
         return
 
     if mode == "tpl_poster":
@@ -274,19 +296,22 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
         elif msg.text and msg.text.startswith("http"):
             state["data"]["poster"] = msg.text.strip()
         else:
-            await msg.reply_text("❌ Send a Photo or Image URL.")
+            await reply_temp(client, msg, "❌ Send a Photo or Image URL.", delete_user_msg=True)
             return
         state["mode"] = "tpl_collect"
+        cleanup.append(msg.id)
         t, kb = build_template_dashboard(user_id)
-        await msg.reply_text(t, reply_markup=kb)
+        dash = await msg.reply_text(t, reply_markup=kb)
+        cleanup.append(dash.id)
         return
 
     if mode == "tpl_collect":
         active_q = state["data"].get("active_quality")
         if not active_q:
-            await msg.reply_text("👆 Tap a quality button (<b>480p / 720p / 1080p</b>) first!")
+            await reply_temp(client, msg, "👆 Tap a quality button (<b>480p / 720p / 1080p</b>) first!")
             return
         db_id = await store_message_in_db_channel(client, msg)
         state["data"]["slots"].setdefault(active_q, []).append(db_id)
         t, kb = build_template_dashboard(user_id)
-        await msg.reply_text(t, reply_markup=kb)
+        dash = await msg.reply_text(t, reply_markup=kb)
+        cleanup.append(dash.id)

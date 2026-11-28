@@ -1,7 +1,7 @@
 """
 Fast Batch Creator (/batch):
   1. Channel Range Batch (First + Last DB channel post)
-  2. Interactive Multi-File Upload Batch
+  2. Interactive Multi-File Upload Batch (with automatic cleanup of progress msgs!)
 """
 
 from typing import Optional, Tuple
@@ -15,15 +15,19 @@ from pyrogram.types import (
 )
 
 from config import Config
+from helper.database import db
 from helper.utils import (
     USER_STATES,
     can_upload,
     create_batch_link,
+    delete_message_ids,
     is_admin,
+    reply_temp,
     safe_edit,
     send_link_card,
     store_message_in_db_channel,
 )
+from script import Script
 
 
 def build_batch_menu() -> Tuple[str, InlineKeyboardMarkup]:
@@ -39,7 +43,10 @@ def build_batch_menu() -> Tuple[str, InlineKeyboardMarkup]:
         [
             [InlineKeyboardButton("📡 Channel Range Batch", callback_data="bat:range")],
             [InlineKeyboardButton("📤 Multi-File Upload Batch", callback_data="bat:upload")],
-            [InlineKeyboardButton("❌ Cancel", callback_data="util:close")],
+            [
+                InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home"),
+                InlineKeyboardButton(Script.BTN_CLOSE, callback_data="util:close"),
+            ],
         ]
     )
     return text, kb
@@ -62,7 +69,6 @@ def extract_channel_msg_id(msg: Message) -> Optional[int]:
 @Client.on_message(filters.command("batch") & filters.private)
 async def cmd_batch(client: Client, msg: Message) -> None:
     if not can_upload(msg.from_user.id):
-        await msg.reply_text("🔒 Only admins can create batch links right now.")
         return
     text, kb = build_batch_menu()
     await msg.reply_text(text, reply_markup=kb)
@@ -79,23 +85,25 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
     if data == "bat:menu":
         t, kb = build_batch_menu()
         await safe_edit(cb, t, kb)
+        await cb.answer()
         return
 
     if data == "bat:range":
         if not is_admin(user_id):
             await cb.answer("🔒 Range batch is Admins only!", show_alert=True)
             return
-        USER_STATES[user_id] = {"mode": "batch_range_1", "data": {}}
+        USER_STATES[user_id] = {"mode": "batch_range_1", "data": {"cleanup_ids": []}}
         await safe_edit(
             cb,
             "📡 <b>Channel Range Batch — Step 1/2</b>\n\n"
             "Forward the <b>FIRST message</b> from your DB Channel (or send its link/ID).\n"
             "<i>Send /cancel to abort.</i>",
         )
+        await cb.answer()
         return
 
     if data == "bat:upload":
-        USER_STATES[user_id] = {"mode": "batch_upload", "data": {"msg_ids": []}}
+        USER_STATES[user_id] = {"mode": "batch_upload", "data": {"msg_ids": [], "cleanup_ids": []}}
         kb = InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("✅ Finish & Generate Link", callback_data="bat:finish")],
@@ -108,6 +116,7 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
             "Send or forward your files now, then click <b>✅ Finish & Generate Link</b>.",
             kb,
         )
+        await cb.answer()
         return
 
     if data == "bat:finish":
@@ -121,6 +130,11 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
             USER_STATES[user_id] = state
             return
         await cb.answer("Generating batch link...")
+        # Auto-clean intermediate 'Added file #...' messages!
+        if db.get_settings().get("temp_msg_auto_delete", True):
+            cleanup = state["data"].get("cleanup_ids", [])
+            if cleanup:
+                await delete_message_ids(client, cb.message.chat.id, cleanup)
         _, primary, raw, shortened = await create_batch_link(ids, user_id, is_range=False)
         await send_link_card(cb.message, primary, raw, shortened, label="Batch", count=len(ids))
 
@@ -128,27 +142,33 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
 async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
     user_id = msg.from_user.id
     mode = state["mode"]
+    cleanup_ids = state["data"].setdefault("cleanup_ids", [])
 
     if mode == "batch_range_1":
         first_id = extract_channel_msg_id(msg)
         if not first_id:
-            await msg.reply_text("❌ Forward the <b>FIRST post</b> from your DB Channel (or send its ID/link).")
+            await reply_temp(client, msg, "❌ Forward the <b>FIRST post</b> from DB Channel (or send ID/link).", delete_user_msg=True)
             return
         state["data"]["first_id"] = first_id
         state["mode"] = "batch_range_2"
-        await msg.reply_text(
+        cleanup_ids.append(msg.id)
+        p = await msg.reply_text(
             f"✅ First Post ID: <code>{first_id}</code>\n\n"
             "📡 <b>Step 2/2:</b> Forward the <b>LAST post</b> from your DB Channel."
         )
+        cleanup_ids.append(p.id)
         return
 
     if mode == "batch_range_2":
         last_id = extract_channel_msg_id(msg)
         if not last_id:
-            await msg.reply_text("❌ Forward the <b>LAST post</b> from your DB Channel (or send its ID/link).")
+            await reply_temp(client, msg, "❌ Forward the <b>LAST post</b> from DB Channel (or send ID/link).", delete_user_msg=True)
             return
         first_id = state["data"]["first_id"]
+        cleanup_ids.append(msg.id)
         USER_STATES.pop(user_id, None)
+        if db.get_settings().get("temp_msg_auto_delete", True):
+            await delete_message_ids(client, msg.chat.id, cleanup_ids)
         count = abs(last_id - first_id) + 1
         _, primary, raw, shortened = await create_batch_link(
             [first_id, last_id], user_id, is_range=True
@@ -166,8 +186,9 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
                 [InlineKeyboardButton("❌ Cancel", callback_data="util:close")],
             ]
         )
-        await msg.reply_text(
+        ack = await msg.reply_text(
             f"📥 Added file <b>#{total}</b>! Send more or tap <b>Finish</b>.",
             reply_markup=kb,
             quote=True,
         )
+        cleanup_ids.append(ack.id)

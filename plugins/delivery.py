@@ -1,5 +1,7 @@
 """
 Ultra-Fast File & Batch Delivery Engine.
+Supports Custom Force-Sub Image, Auto-Delete Force-Sub Prompt on Join,
+VIP Pro Bypass, Verify Prompt Cleanup & Auto-Delete Files.
 """
 
 import asyncio
@@ -15,15 +17,20 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from config import Config, DEFAULT_SETTINGS
 from helper.database import db
 from helper.utils import (
+    FSUB_PROMPT_MSGS,
+    VERIFY_PROMPT_MSGS,
     build_caption,
     check_force_sub,
+    clear_tracked_prompts,
     decode_b64,
     format_duration,
     is_admin,
+    reply_temp,
     runtime,
     schedule_auto_delete,
     shorten_url,
 )
+from script import Script
 
 logger = logging.getLogger("FileStoreBot.Delivery")
 
@@ -34,12 +41,16 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
 
     # 0) Ban Check
     if not is_admin(user.id) and await db.is_banned(user.id):
-        await msg.reply_text("🚫 <b>You are banned from using this bot.</b>")
+        await reply_temp(client, msg, "🚫 <b>You are banned from using this bot.</b>", delay=10)
         return
+
+    # Always clean up any previous Force-Sub prompt when user retries!
+    if settings.get("fsub_auto_delete", True):
+        await clear_tracked_prompts(client, FSUB_PROMPT_MSGS, user.id)
 
     is_pro = is_admin(user.id) or await db.is_pro_user(user.id)
 
-    # 1) Force-Subscribe Check (Normal + Join-Request Mode)
+    # 1) Force-Subscribe Check (with Custom Force-Sub Image + Auto-Delete tracking!)
     skip_fsub = is_pro and bool(settings.get("pro_bypass_fsub", False))
     if not skip_fsub:
         missing = await check_force_sub(client, user.id)
@@ -60,11 +71,27 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
                     )
                 ]
             )
-            await msg.reply_text(
-                settings["force_sub_text"],
-                reply_markup=InlineKeyboardMarkup(buttons),
-                disable_web_page_preview=True,
-            )
+            kb = InlineKeyboardMarkup(buttons)
+            fsub_pic = settings.get("force_sub_pic", "").strip()
+            sent_fsub = None
+            if fsub_pic:
+                try:
+                    sent_fsub = await msg.reply_photo(
+                        photo=fsub_pic,
+                        caption=settings["force_sub_text"],
+                        reply_markup=kb,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed sending force_sub_pic: %s", exc)
+            if not sent_fsub:
+                sent_fsub = await msg.reply_text(
+                    settings["force_sub_text"],
+                    reply_markup=kb,
+                    disable_web_page_preview=True,
+                )
+
+            if settings.get("fsub_auto_delete", True):
+                FSUB_PROMPT_MSGS.setdefault(user.id, []).append((sent_fsub.chat.id, sent_fsub.id))
             return
 
     # 2) Shortener Token Verification Mode (VIP Pro Users Bypass Automatically!)
@@ -75,6 +102,7 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
     ):
         user_doc = await db.get_user(user.id)
         if float(user_doc.get("verified_until", 0)) < time.time():
+            await clear_tracked_prompts(client, VERIFY_PROMPT_MSGS, user.id)
             token = secrets.token_urlsafe(10).replace("-", "").replace("_", "")[:12]
             await db.set_verify_token(user.id, token, payload)
             verify_raw = f"https://t.me/{runtime.bot_username}?start=verify_{token}"
@@ -84,14 +112,13 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
             if settings.get("tutorial_url"):
                 kb.append([InlineKeyboardButton("📺 How to Verify", url=settings["tutorial_url"])])
             expire_str = format_duration(int(settings.get("verify_expire", 43200)))
-            await msg.reply_text(
-                f"🔐 <b>Verification Required!</b>\n\n"
-                f"Complete a quick 1-step verification to unlock "
-                f"<b>unlimited fast downloads for {expire_str}</b>!\n"
-                f"💎 <i>Tip: Upgrade to VIP Pro to skip verification forever.</i>",
+            ver_text = Script.VERIFY_REQ_TXT.format(expire=expire_str)
+            sent_ver = await msg.reply_text(
+                ver_text,
                 reply_markup=InlineKeyboardMarkup(kb),
                 disable_web_page_preview=True,
             )
+            VERIFY_PROMPT_MSGS.setdefault(user.id, []).append((sent_ver.chat.id, sent_ver.id))
             return
 
     # 3) Resolve Message IDs
@@ -111,14 +138,14 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
         try:
             msg_ids = [int(decode_b64(payload[4:]))]
         except Exception:
-            await msg.reply_text("❌ <b>Invalid or expired link!</b>")
+            await reply_temp(client, msg, "❌ <b>Invalid or expired link!</b>", delay=10)
             return
     else:
-        await msg.reply_text("❌ <b>File not found or link expired!</b>")
+        await reply_temp(client, msg, "❌ <b>File not found or link expired!</b>", delay=10)
         return
 
     if not msg_ids:
-        await msg.reply_text("❌ <b>No files found in this link!</b>")
+        await reply_temp(client, msg, "❌ <b>No files found in this link!</b>", delay=10)
         return
 
     # 4) Fetch & Send Rapidly (200-item chunks)
@@ -144,11 +171,12 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
             logger.error("DB fetch error: %s", exc)
 
     if not fetched_msgs:
-        err_txt = "❌ <b>Files were deleted from storage channel!</b>"
         if status_msg:
-            await status_msg.edit_text(err_txt)
-        else:
-            await msg.reply_text(err_txt)
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+        await reply_temp(client, msg, "❌ <b>Files were deleted from storage channel!</b>", delay=10)
         return
 
     for idx, src in enumerate(fetched_msgs, start=1):
@@ -178,7 +206,7 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
             pass
 
     if not sent_ids:
-        await msg.reply_text("❌ <b>Could not deliver files. Contact admin.</b>")
+        await reply_temp(client, msg, "❌ <b>Could not deliver files. Contact admin.</b>", delay=10)
         return
 
     # 5) Auto-Delete Scheduler

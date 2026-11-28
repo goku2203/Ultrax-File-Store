@@ -1,55 +1,47 @@
 """
-User Commands: /start, /help, /ping, /cancel
+User & Admin Start Page, Smooth Inline Navigation (start:home / myplan / about / help / admin),
+Verify Success Auto-Delete & Silent-Mode Safe Commands.
 """
 
 import html
 import logging
 import time
+from typing import Tuple
 
 from pyrogram import Client, filters
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    User,
+)
 
 from helper.database import db
-from helper.utils import USER_STATES, format_duration, is_admin, runtime
+from helper.utils import (
+    USER_STATES,
+    VERIFY_PROMPT_MSGS,
+    clear_tracked_prompts,
+    delete_message_ids,
+    format_duration,
+    is_admin,
+    reply_temp,
+    runtime,
+    safe_delete_msg,
+    safe_edit,
+    schedule_delete_msgs,
+    send_log,
+    user_replies_allowed,
+)
 from plugins.delivery import deliver_payload
+from plugins.pro_users import build_plan_text
+from script import Script
 
 logger = logging.getLogger("FileStoreBot.Start")
 
 
-@Client.on_message(filters.command("start") & filters.private)
-async def cmd_start(client: Client, msg: Message) -> None:
-    user = msg.from_user
-    await db.add_user(user.id)
-    USER_STATES.pop(user.id, None)
-
-    if not is_admin(user.id) and await db.is_banned(user.id):
-        await msg.reply_text("🚫 <b>You are banned from using this bot.</b>")
-        return
-
-    args = msg.text.split(maxsplit=1)
-    if len(args) > 1:
-        payload = args[1].strip()
-
-        if payload.startswith("verify_"):
-            token = payload[7:]
-            user_doc = await db.get_user(user.id)
-            if user_doc.get("verify_token") and user_doc.get("verify_token") == token:
-                expire = int(db.get_settings().get("verify_expire", 43200))
-                pending = user_doc.get("pending_payload", "")
-                await db.mark_verified(user.id, expire)
-                await msg.reply_text(
-                    f"✅ <b>Verification Successful!</b>\n"
-                    f"Unlimited fast access unlocked for <b>{format_duration(expire)}</b>."
-                )
-                if pending:
-                    await deliver_payload(client, msg, pending)
-                return
-            await msg.reply_text("⚠️ <b>Invalid or expired verification link!</b>")
-            return
-
-        await deliver_payload(client, msg, payload)
-        return
-
+def build_start_view(user: User) -> Tuple[str, InlineKeyboardMarkup]:
+    """Builds the Start Page text & buttons for either Admin or Normal User."""
     settings = db.get_settings()
     first = html.escape(user.first_name or "User")
     last = html.escape(user.last_name or "")
@@ -63,30 +55,94 @@ async def cmd_start(client: Client, msg: Message) -> None:
     except Exception:
         welcome = settings["start_text"]
 
-    buttons = []
     if is_admin(user.id):
-        buttons.append(
+        buttons = [
             [
                 InlineKeyboardButton("⚙️ Bot Settings", callback_data="set:home"),
                 InlineKeyboardButton("🎬 Post Builder", callback_data="tpl:start_new"),
-            ]
-        )
-        buttons.append(
+            ],
             [
                 InlineKeyboardButton("📦 Create Batch", callback_data="bat:menu"),
                 InlineKeyboardButton("📊 Live Stats", callback_data="util:stats"),
-            ]
-        )
+            ],
+        ]
     else:
-        buttons.append(
+        # User Side: Strictly 4 clean buttons — My Plan, About, Help, Admin!
+        buttons = [
             [
-                InlineKeyboardButton("🪪 My Plan", callback_data="util:myplan"),
-                InlineKeyboardButton("ℹ️ Help", callback_data="util:help"),
-            ]
+                InlineKeyboardButton(Script.BTN_MY_PLAN, callback_data="start:myplan"),
+                InlineKeyboardButton(Script.BTN_ABOUT, callback_data="start:about"),
+            ],
+            [
+                InlineKeyboardButton(Script.BTN_HELP, callback_data="start:help"),
+                InlineKeyboardButton(Script.BTN_ADMIN, callback_data="start:admin"),
+            ],
+        ]
+
+    return welcome, InlineKeyboardMarkup(buttons)
+
+
+@Client.on_message(filters.command("start") & filters.private)
+async def cmd_start(client: Client, msg: Message) -> None:
+    user = msg.from_user
+    is_new = await db.add_user(user.id)
+    USER_STATES.pop(user.id, None)
+
+    if is_new:
+        first = html.escape(user.first_name or "User")
+        mention = f"<a href='tg://user?id={user.id}'>{first}</a>"
+        uname = f"@{user.username}" if user.username else "None"
+        await send_log(
+            client,
+            Script.NEW_USER_LOG_TXT.format(
+                mention=mention, user_id=user.id, username=uname
+            ),
         )
 
-    kb = InlineKeyboardMarkup(buttons)
-    start_pic = settings.get("start_pic", "").strip()
+    if not is_admin(user.id) and await db.is_banned(user.id):
+        await reply_temp(client, msg, "🚫 <b>You are banned from using this bot.</b>", delay=10)
+        return
+
+    args = msg.text.split(maxsplit=1)
+    if len(args) > 1:
+        payload = args[1].strip()
+
+        # Handle Verification Callback (with Auto-Delete control!)
+        if payload.startswith("verify_"):
+            token = payload[7:]
+            user_doc = await db.get_user(user.id)
+            settings = db.get_settings()
+
+            # Clean up the old 'Verification Required' prompt immediately
+            await clear_tracked_prompts(client, VERIFY_PROMPT_MSGS, user.id)
+
+            if user_doc.get("verify_token") and user_doc.get("verify_token") == token:
+                expire = int(settings.get("verify_expire", 43200))
+                pending = user_doc.get("pending_payload", "")
+                await db.mark_verified(user.id, expire)
+
+                ok_msg = await msg.reply_text(
+                    Script.VERIFY_SUCCESS_TXT.format(expire=format_duration(expire))
+                )
+                # Auto-Delete 'Verification Successful!' message (Controlled via /settings!)
+                if settings.get("verify_success_auto_delete", True):
+                    ver_del_sec = max(3, int(settings.get("verify_success_delete_time", 15)))
+                    schedule_delete_msgs(client, ok_msg.chat.id, [ok_msg.id], ver_del_sec)
+
+                if pending:
+                    await deliver_payload(client, msg, pending)
+                return
+
+            await reply_temp(
+                client, msg, "⚠️ <b>Invalid or expired verification link!</b>", delay=10
+            )
+            return
+
+        await deliver_payload(client, msg, payload)
+        return
+
+    welcome, kb = build_start_view(user)
+    start_pic = db.get_settings().get("start_pic", "").strip()
     if start_pic:
         try:
             await msg.reply_photo(photo=start_pic, caption=welcome, reply_markup=kb)
@@ -97,12 +153,64 @@ async def cmd_start(client: Client, msg: Message) -> None:
     await msg.reply_text(welcome, reply_markup=kb, disable_web_page_preview=True)
 
 
+@Client.on_callback_query(filters.regex(r"^start:"))
+async def start_navigation_callbacks(client: Client, cb: CallbackQuery) -> None:
+    """Handles smooth in-place edits for Home, My Plan, About, Help & Admin pages!"""
+    action = cb.data.split(":", 1)[1]
+    user = cb.from_user
+    settings = db.get_settings()
+
+    if action == "home":
+        USER_STATES.pop(user.id, None)
+        welcome, kb = build_start_view(user)
+        await safe_edit(cb, welcome, kb)
+        await cb.answer()
+        return
+
+    back_kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home")]]
+    )
+
+    if action == "myplan":
+        plan_txt = await build_plan_text(user.id)
+        await safe_edit(cb, plan_txt, back_kb)
+        await cb.answer()
+        return
+
+    if action == "about":
+        raw_about = settings.get("about_text", Script.ABOUT_TXT)
+        try:
+            about_txt = raw_about.format(bot_username=runtime.bot_username)
+        except Exception:
+            about_txt = raw_about
+        await safe_edit(cb, about_txt, back_kb)
+        await cb.answer()
+        return
+
+    if action == "help":
+        help_txt = settings.get("help_text", Script.HELP_TXT)
+        await safe_edit(cb, help_txt, back_kb)
+        await cb.answer()
+        return
+
+    if action == "admin":
+        admin_txt = settings.get("admin_text", Script.ADMIN_TXT)
+        contact_url = (settings.get("admin_contact_url") or Script.ADMIN_CONTACT_URL).strip()
+        rows = []
+        if contact_url.startswith("http"):
+            rows.append([InlineKeyboardButton("📩 Contact Admin", url=contact_url)])
+        rows.append([InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home")])
+        await safe_edit(cb, admin_txt, InlineKeyboardMarkup(rows))
+        await cb.answer()
+
+
 @Client.on_message(filters.command("help") & filters.private)
 async def cmd_help(client: Client, msg: Message) -> None:
-    admin_help = ""
+    if not user_replies_allowed(msg.from_user.id):
+        return
     if is_admin(msg.from_user.id):
         admin_help = (
-            "\n\n🛠️ <b>Admin Commands:</b>\n"
+            "🛠️ <b>Admin Commands:</b>\n"
             "• <b>Send any File / Link</b> — Instant copyable link!\n"
             "• <code>/settings</code> — Master live settings panel\n"
             "• <code>/batch</code> — Range or Multi-File Batch\n"
@@ -113,25 +221,35 @@ async def cmd_help(client: Client, msg: Message) -> None:
             "• <code>/broadcast</code> & <code>/pbroadcast</code> (Pin) — Broadcast\n"
             "• <code>/stats</code> | <code>/ping</code> | <code>/cancel</code>"
         )
-    await msg.reply_text(
-        "📚 <b>How to Use This Bot</b>\n\n"
-        "• Click any shared link to receive files immediately.\n"
-        "• Use <code>/myplan</code> to check your VIP / Verify status.\n"
-        "• Forward received files to <b>Saved Messages</b> before auto-delete!"
-        + admin_help
-    )
+        await msg.reply_text(admin_help)
+    else:
+        await msg.reply_text(db.get_settings().get("help_text", Script.HELP_TXT))
 
 
 @Client.on_message(filters.command("cancel") & filters.private)
 async def cmd_cancel(client: Client, msg: Message) -> None:
-    if USER_STATES.pop(msg.from_user.id, None):
-        await msg.reply_text("🚫 <b>Active action cancelled.</b>")
+    if not user_replies_allowed(msg.from_user.id):
+        return
+    state = USER_STATES.pop(msg.from_user.id, None)
+    if state:
+        # Clean up any hanging settings prompt message & /cancel command!
+        prompt_id = state.get("data", {}).get("prompt_msg_id")
+        if prompt_id:
+            await delete_message_ids(client, msg.chat.id, [prompt_id])
+        await reply_temp(
+            client,
+            msg,
+            "🚫 <b>Active action cancelled.</b>",
+            delete_user_msg=bool(db.get_settings().get("settings_auto_delete", True)),
+        )
     else:
-        await msg.reply_text("ℹ️ Nothing active to cancel.")
+        await reply_temp(client, msg, "ℹ️ Nothing active to cancel.", delete_user_msg=True)
 
 
 @Client.on_message(filters.command("ping") & filters.private)
 async def cmd_ping(client: Client, msg: Message) -> None:
+    if not user_replies_allowed(msg.from_user.id):
+        return
     t0 = time.perf_counter()
     m = await msg.reply_text("🏓 Pinging...")
     ms = (time.perf_counter() - t0) * 1000
@@ -142,3 +260,5 @@ async def cmd_ping(client: Client, msg: Message) -> None:
         f"⏱️ <b>Uptime:</b> <code>{uptime}</code>\n"
         f"🗄️ <b>Database:</b> <code>{db_mode}</code>"
     )
+    if db.get_settings().get("temp_msg_auto_delete", True):
+        schedule_delete_msgs(client, m.chat.id, [m.id, msg.id], 15)

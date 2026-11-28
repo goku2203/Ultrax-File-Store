@@ -1,6 +1,7 @@
 """
-Automatic Link Generator (send any file or link -> instant 1-tap copyable link),
-/genlink & Central Interactive State Router.
+Automatic Link Generator & Central Private Message Router.
+Silent User Mode: When User Replies = OFF (default) and Public Mode = OFF,
+normal users sending files, links, texts, or unknown commands receive ZERO reaction/message!
 """
 
 import html
@@ -19,11 +20,14 @@ from helper.utils import (
     generate_bot_link,
     get_user_lock,
     is_admin,
+    reply_temp,
     send_link_card,
+    user_replies_allowed,
 )
 from plugins.batch import handle_batch_state
 from plugins.settings import handle_setting_input
 from plugins.template import handle_template_state
+from script import Script
 
 logger = logging.getLogger("FileStoreBot.AutoLink")
 
@@ -53,13 +57,15 @@ RESERVED_COMMANDS = [
 @Client.on_message(filters.command("genlink") & filters.private)
 async def cmd_genlink(client: Client, msg: Message) -> None:
     if not can_upload(msg.from_user.id):
-        await msg.reply_text("🔒 Only admins can generate links right now.")
         return
 
     target = msg.reply_to_message
     if not target:
-        await msg.reply_text(
-            "🔗 Reply to any file with <code>/genlink</code> — or just send any file/link directly!"
+        await reply_temp(
+            client,
+            msg,
+            "🔗 Reply to any file with <code>/genlink</code> — or just send any file/link directly!",
+            delay=8,
         )
         return
 
@@ -92,7 +98,7 @@ async def private_message_router(client: Client, msg: Message) -> None:
         if state:
             mode = state["mode"]
             if mode == "edit_setting":
-                await handle_setting_input(client, msg, state["data"]["field"])
+                await handle_setting_input(client, msg, state["data"])
                 return
             if mode.startswith("batch_"):
                 await handle_batch_state(client, msg, state)
@@ -101,11 +107,10 @@ async def private_message_router(client: Client, msg: Message) -> None:
                 await handle_template_state(client, msg, state)
                 return
 
+    # Silent User Gate: Normal users get NO reply & NO reaction unless Admin enables it in /settings!
     if not can_upload(user.id):
-        await msg.reply_text(
-            "👋 Send me a valid file link to download files!\n"
-            "<i>(Direct file upload is currently Admins-only.)</i>"
-        )
+        if user_replies_allowed(user.id):
+            await reply_temp(client, msg, Script.USER_DEFAULT_REPLY_TXT, delay=8)
         return
 
     has_media = bool(

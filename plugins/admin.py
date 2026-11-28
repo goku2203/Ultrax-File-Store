@@ -11,7 +11,7 @@ from pyrogram.types import Message
 
 from config import Config
 from helper.database import db
-from helper.utils import format_duration, is_admin, runtime
+from helper.utils import format_duration, is_admin, runtime, send_log
 
 
 @Client.on_message(filters.command("stats") & filters.private)
@@ -96,11 +96,13 @@ async def cmd_broadcast(client: Client, msg: Message) -> None:
             await asyncio.sleep(0.5)
 
     elapsed = format_duration(int(time.time() - t_start))
-    await status.edit_text(
+    summary = (
         f"✅ <b>Broadcast Finished in {elapsed}!</b>\n"
         f"👥 Total: <code>{total}</code> | ✅ Sent: <code>{sent}</code>\n"
         f"🚫 Blocked: <code>{blocked}</code> | 💀 Deleted: <code>{deleted}</code> | ⚠️ Failed: <code>{failed}</code>"
     )
+    await status.edit_text(summary)
+    await send_log(client, summary)
 
 
 @Client.on_message(filters.command(["ban", "unban"]) & filters.private)
@@ -120,10 +122,13 @@ async def cmd_ban_unban(client: Client, msg: Message) -> None:
 
     if action == "ban":
         await db.set_ban(target_id, True)
-        await msg.reply_text(f"🚫 Banned user <code>{target_id}</code>.")
+        txt = f"🚫 Banned user <code>{target_id}</code> (By <code>{msg.from_user.id}</code>)."
     else:
         await db.set_ban(target_id, False)
-        await msg.reply_text(f"✅ Unbanned user <code>{target_id}</code>.")
+        txt = f"✅ Unbanned user <code>{target_id}</code> (By <code>{msg.from_user.id}</code>)."
+
+    await msg.reply_text(txt)
+    await send_log(client, txt)
 
 
 @Client.on_message(filters.command("banlist") & filters.private)

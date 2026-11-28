@@ -1,5 +1,5 @@
 """
-UltraFileStoreBot v2.0 Pro — Main Entry Point
+UltraFileStoreBot v2.1 Pro — Main Entry Point
 Fast, clean, 100% customizable modular Telegram File Store Bot.
 Run with: python3 bot.py
 """
@@ -7,6 +7,7 @@ Run with: python3 bot.py
 import asyncio
 import logging
 import sys
+from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
@@ -21,7 +22,8 @@ from pyrogram import Client, enums
 
 from config import Config
 from helper.database import db
-from helper.utils import runtime
+from helper.utils import runtime, send_log
+from script import Script
 from web_server import start_web_server
 
 logging.basicConfig(
@@ -55,7 +57,7 @@ async def main() -> None:
     await app.start()
     me = await app.get_me()
     runtime.bot_username = me.username or ""
-    logger.info("🚀 UltraFileStoreBot v2.0 Pro Started as @%s (ID: %s)", runtime.bot_username, me.id)
+    logger.info("🚀 UltraFileStoreBot v2.1 Pro Started as @%s (ID: %s)", runtime.bot_username, me.id)
 
     try:
         db_chat = await app.get_chat(Config.DB_CHANNEL_ID)
@@ -68,6 +70,24 @@ async def main() -> None:
         )
 
     runner = await start_web_server()
+
+    # Send "Bot Started" notification to Log Channel (ideal for Render deploys/restarts!)
+    ist = timezone(timedelta(hours=5, minutes=30))
+    started_at = datetime.now(ist).strftime("%d-%b-%Y %I:%M:%S %p IST")
+    startup_msg = Script.BOT_STARTED_LOG_TXT.format(
+        bot_username=runtime.bot_username,
+        bot_id=me.id,
+        db_engine="MongoDB ⚡" if db.use_mongo else "SQLite Local ⚡",
+        port=Config.PORT,
+        started_at=started_at,
+    )
+    sent_to_log = await send_log(app, startup_msg)
+    if not sent_to_log:
+        # Fallback: notify Owner directly on Render deploy if LOG_CHANNEL_ID isn't set yet
+        try:
+            await app.send_message(Config.OWNER_ID, startup_msg, disable_web_page_preview=True)
+        except Exception as exc:
+            logger.debug("Owner startup notify skipped: %s", exc)
 
     stop_event = asyncio.Event()
     try:
