@@ -1,5 +1,5 @@
 """
-Basic User Commands: /start, /help, /ping, /cancel
+User Commands: /start, /help, /ping, /cancel
 """
 
 import html
@@ -9,9 +9,9 @@ import time
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from database import db
+from helper.database import db
+from helper.utils import USER_STATES, format_duration, is_admin, runtime
 from plugins.delivery import deliver_payload
-from utils import USER_STATES, format_duration, is_admin, runtime
 
 logger = logging.getLogger("FileStoreBot.Start")
 
@@ -22,11 +22,14 @@ async def cmd_start(client: Client, msg: Message) -> None:
     await db.add_user(user.id)
     USER_STATES.pop(user.id, None)
 
+    if not is_admin(user.id) and await db.is_banned(user.id):
+        await msg.reply_text("🚫 <b>You are banned from using this bot.</b>")
+        return
+
     args = msg.text.split(maxsplit=1)
     if len(args) > 1:
         payload = args[1].strip()
 
-        # Token Verification Callback
         if payload.startswith("verify_"):
             token = payload[7:]
             user_doc = await db.get_user(user.id)
@@ -47,7 +50,6 @@ async def cmd_start(client: Client, msg: Message) -> None:
         await deliver_payload(client, msg, payload)
         return
 
-    # Standard Welcome
     settings = db.get_settings()
     first = html.escape(user.first_name or "User")
     last = html.escape(user.last_name or "")
@@ -76,7 +78,12 @@ async def cmd_start(client: Client, msg: Message) -> None:
             ]
         )
     else:
-        buttons.append([InlineKeyboardButton("ℹ️ Help & Info", callback_data="util:help")])
+        buttons.append(
+            [
+                InlineKeyboardButton("🪪 My Plan", callback_data="util:myplan"),
+                InlineKeyboardButton("ℹ️ Help", callback_data="util:help"),
+            ]
+        )
 
     kb = InlineKeyboardMarkup(buttons)
     start_pic = settings.get("start_pic", "").strip()
@@ -96,19 +103,20 @@ async def cmd_help(client: Client, msg: Message) -> None:
     if is_admin(msg.from_user.id):
         admin_help = (
             "\n\n🛠️ <b>Admin Commands:</b>\n"
-            "• <b>Send any File</b> — Instant automatic link!\n"
-            "• <code>/settings</code> — Full custom settings panel\n"
-            "• <code>/batch</code> — Range or Multi-File Batch link\n"
-            "• <code>/post</code> — Quality Template Builder (480p / 720p / 1080p)\n"
-            "• <code>/genlink</code> — Reply to any file for link\n"
-            "• <code>/broadcast</code> — Reply to message to broadcast\n"
-            "• <code>/stats</code> — Live user & download stats\n"
-            "• <code>/ping</code> — Speed & uptime\n"
-            "• <code>/cancel</code> — Cancel active mode"
+            "• <b>Send any File / Link</b> — Instant copyable link!\n"
+            "• <code>/settings</code> — Master live settings panel\n"
+            "• <code>/batch</code> — Range or Multi-File Batch\n"
+            "• <code>/post</code> — Quality Template Builder (480p/720p/1080p)\n"
+            "• <code>/genlink</code> — Reply to file for link\n"
+            "• <code>/addpro</code> / <code>/delpro</code> / <code>/prolist</code> — VIP Users\n"
+            "• <code>/ban</code> / <code>/unban</code> / <code>/banlist</code> — Moderation\n"
+            "• <code>/broadcast</code> & <code>/pbroadcast</code> (Pin) — Broadcast\n"
+            "• <code>/stats</code> | <code>/ping</code> | <code>/cancel</code>"
         )
     await msg.reply_text(
         "📚 <b>How to Use This Bot</b>\n\n"
         "• Click any shared link to receive files immediately.\n"
+        "• Use <code>/myplan</code> to check your VIP / Verify status.\n"
         "• Forward received files to <b>Saved Messages</b> before auto-delete!"
         + admin_help
     )

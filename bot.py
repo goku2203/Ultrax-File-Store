@@ -1,5 +1,6 @@
 """
-Ultra-Fast Modular Telegram File Store Bot — Main Entry Point
+UltraFileStoreBot v2.0 Pro — Main Entry Point
+Fast, clean, 100% customizable modular Telegram File Store Bot.
 Run with: python3 bot.py
 """
 
@@ -9,7 +10,6 @@ import sys
 
 import aiohttp
 
-# Optional speed boost on Linux/macOS
 if sys.platform != "win32":
     try:
         import uvloop
@@ -20,8 +20,8 @@ if sys.platform != "win32":
 from pyrogram import Client, enums
 
 from config import Config
-from database import db
-from utils import runtime
+from helper.database import db
+from helper.utils import runtime
 from web_server import start_web_server
 
 logging.basicConfig(
@@ -43,24 +43,23 @@ async def main() -> None:
     )
 
     app = Client(
-        name="UltraFileStoreBot",
+        name="UltraFileStoreBotPro",
         api_id=Config.API_ID,
         api_hash=Config.API_HASH,
         bot_token=Config.BOT_TOKEN,
         workers=Config.WORKERS,
         parse_mode=enums.ParseMode.HTML,
-        plugins=dict(root="plugins"),  # Auto-loads all modular files in plugins/
+        plugins=dict(root="plugins"),
     )
 
     await app.start()
     me = await app.get_me()
     runtime.bot_username = me.username or ""
-    logger.info("🚀 Bot Started Successfully as @%s (ID: %s)", runtime.bot_username, me.id)
+    logger.info("🚀 UltraFileStoreBot v2.0 Pro Started as @%s (ID: %s)", runtime.bot_username, me.id)
 
-    # Verify DB Channel access
     try:
         db_chat = await app.get_chat(Config.DB_CHANNEL_ID)
-        logger.info("📦 DB Channel Verified: %s (%s)", db_chat.title, db_chat.id)
+        logger.info("📦 DB Storage Channel Verified: %s (%s)", db_chat.title, db_chat.id)
     except Exception as exc:
         logger.warning(
             "⚠️ Could not verify DB_CHANNEL_ID (%s): %s — Ensure Bot is Admin!",

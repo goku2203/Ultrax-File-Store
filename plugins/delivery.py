@@ -13,8 +13,8 @@ from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from config import Config, DEFAULT_SETTINGS
-from database import db
-from utils import (
+from helper.database import db
+from helper.utils import (
     build_caption,
     check_force_sub,
     decode_b64,
@@ -32,36 +32,46 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
     user = msg.from_user
     settings = db.get_settings()
 
-    # 1) Force-Subscribe Check
-    missing = await check_force_sub(client, user.id)
-    if missing:
-        buttons = []
-        row = []
-        for idx, (title, url) in enumerate(missing, start=1):
-            row.append(InlineKeyboardButton(f"📢 Join {title[:22]}", url=url))
-            if len(row) == 2 or idx == len(missing):
-                buttons.append(row)
-                row = []
-        buttons.append(
-            [
-                InlineKeyboardButton(
-                    "🔄 Try Again",
-                    url=f"https://t.me/{runtime.bot_username}?start={payload}",
-                )
-            ]
-        )
-        await msg.reply_text(
-            settings["force_sub_text"],
-            reply_markup=InlineKeyboardMarkup(buttons),
-            disable_web_page_preview=True,
-        )
+    # 0) Ban Check
+    if not is_admin(user.id) and await db.is_banned(user.id):
+        await msg.reply_text("🚫 <b>You are banned from using this bot.</b>")
         return
 
-    # 2) Shortener Token Verification Mode
+    is_pro = is_admin(user.id) or await db.is_pro_user(user.id)
+
+    # 1) Force-Subscribe Check (Normal + Join-Request Mode)
+    skip_fsub = is_pro and bool(settings.get("pro_bypass_fsub", False))
+    if not skip_fsub:
+        missing = await check_force_sub(client, user.id)
+        if missing:
+            buttons = []
+            row = []
+            for idx, (title, url, is_req) in enumerate(missing, start=1):
+                icon = "🚪 Request" if is_req else "📢 Join"
+                row.append(InlineKeyboardButton(f"{icon} {title[:18]}", url=url))
+                if len(row) == 2 or idx == len(missing):
+                    buttons.append(row)
+                    row = []
+            buttons.append(
+                [
+                    InlineKeyboardButton(
+                        "🔄 Try Again",
+                        url=f"https://t.me/{runtime.bot_username}?start={payload}",
+                    )
+                ]
+            )
+            await msg.reply_text(
+                settings["force_sub_text"],
+                reply_markup=InlineKeyboardMarkup(buttons),
+                disable_web_page_preview=True,
+            )
+            return
+
+    # 2) Shortener Token Verification Mode (VIP Pro Users Bypass Automatically!)
     if (
         settings.get("shortener_enabled")
         and settings.get("shortener_mode") == "verify"
-        and not is_admin(user.id)
+        and not is_pro
     ):
         user_doc = await db.get_user(user.id)
         if float(user_doc.get("verified_until", 0)) < time.time():
@@ -72,14 +82,13 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
 
             kb = [[InlineKeyboardButton("🔓 Verify & Unlock Files", url=verify_short)]]
             if settings.get("tutorial_url"):
-                kb.append(
-                    [InlineKeyboardButton("📺 How to Verify", url=settings["tutorial_url"])]
-                )
+                kb.append([InlineKeyboardButton("📺 How to Verify", url=settings["tutorial_url"])])
             expire_str = format_duration(int(settings.get("verify_expire", 43200)))
             await msg.reply_text(
                 f"🔐 <b>Verification Required!</b>\n\n"
                 f"Complete a quick 1-step verification to unlock "
-                f"<b>unlimited fast downloads for {expire_str}</b>!",
+                f"<b>unlimited fast downloads for {expire_str}</b>!\n"
+                f"💎 <i>Tip: Upgrade to VIP Pro to skip verification forever.</i>",
                 reply_markup=InlineKeyboardMarkup(kb),
                 disable_web_page_preview=True,
             )
@@ -112,7 +121,7 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
         await msg.reply_text("❌ <b>No files found in this link!</b>")
         return
 
-    # 4) Fetch & Send Files in Batches of 200
+    # 4) Fetch & Send Rapidly (200-item chunks)
     status_msg = None
     if len(msg_ids) > 3:
         status_msg = await msg.reply_text(f"⚡ <b>Fetching {len(msg_ids)} files...</b>")
@@ -132,7 +141,7 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
                 if m and not m.empty:
                     fetched_msgs.append(m)
         except Exception as exc:
-            logger.error("DB channel fetch error: %s", exc)
+            logger.error("DB fetch error: %s", exc)
 
     if not fetched_msgs:
         err_txt = "❌ <b>Files were deleted from storage channel!</b>"
@@ -172,7 +181,7 @@ async def deliver_payload(client: Client, msg: Message, payload: str) -> None:
         await msg.reply_text("❌ <b>Could not deliver files. Contact admin.</b>")
         return
 
-    # 5) Auto-Delete Control
+    # 5) Auto-Delete Scheduler
     if settings.get("auto_delete"):
         delay = max(10, int(settings.get("auto_delete_time", 600)))
         warn_tpl = settings.get("auto_delete_msg", DEFAULT_SETTINGS["auto_delete_msg"])

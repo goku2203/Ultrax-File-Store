@@ -15,7 +15,7 @@ from pyrogram.types import (
 )
 
 from config import Config
-from utils import (
+from helper.utils import (
     USER_STATES,
     can_upload,
     create_batch_link,
@@ -53,7 +53,7 @@ def extract_channel_msg_id(msg: Message) -> Optional[int]:
         if txt.isdigit():
             return int(txt)
         if "t.me/" in txt:
-            tail = txt.rstrip("/").split("/")[-1]
+            tail = txt.rstrip("/").split("/")[-1].split("?")[0]
             if tail.isdigit():
                 return int(tail)
     return None

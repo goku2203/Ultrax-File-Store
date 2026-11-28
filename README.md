@@ -1,24 +1,26 @@
-# ⚡ Ultra-Fast Customizable Telegram File Store Bot
+# ⚡ UltraFileStoreBot v2.0 Pro
 
-Modular, production-ready Telegram File Store Bot with **100% live /settings customization**, automatic link generation, fast single/batch delivery, URL shortener (Direct & Verify modes), auto-delete controls, and a Movie/File Quality Template Builder (`480p`, `720p`, `1080p`, etc.).
+Clean, ultra-fast, modular Telegram File Store Bot built from scratch with **100% live `/settings` control**.
 
-## 📁 Modular Structure
-- `bot.py` — Main launcher & plugin loader
-- `config.py` — Env vars & default settings
-- `database.py` — Async MongoDB + SQLite fallback + RAM cache
-- `utils.py` — Shortener, Force-Sub, Auto-Delete & link helpers
-- `web_server.py` — Keep-alive server (Render/Koyeb)
-- `plugins/delivery.py` — Fast single & batch delivery engine
-- `plugins/settings.py` — Full live `/settings` control panel
-- `plugins/batch.py` — `/batch` (Range & Multi-file upload)
-- `plugins/template.py` — `/post` quality template builder
-- `plugins/autolink.py` — Automatic instant link on any file send
-- `plugins/start.py` — `/start`, `/help`, `/ping`, `/cancel`
-- `plugins/admin.py` — `/stats`, `/broadcast`
+## ✨ Key Features
+- **Instant Auto-Link + 1-Tap Copy Buttons:** Send any file or link -> get an instant shareable link with native `📋 Copy Link` button.
+- **Fast Single & Batch (`/batch`):** Channel Range Batch (100+ files in 1s) & Multi-File Upload Batch.
+- **Normal + Join-Request Force-Sub:** Toggle any FSub channel between `Normal` and `Req-Join 🚪` live inside `/settings`!
+- **VIP / Premium Users (`/addpro`, `/delpro`, `/prolist`, `/myplan`):** VIP users automatically bypass URL shortener / verification.
+- **Movie / Quality Template Builder (`/post`):** Build ready-to-forward `480p / 720p / 1080p / 4K` posts with poster & auto-shortened links.
+- **URL Shortener (Direct + Verify Modes):** Built-in LRU cache + live API tester.
+- **Auto-Delete Controls:** Custom timer, warning text, post-delete message & automatic `♻️ Get Files Again` button.
+- **DB Channel Auto-Button:** Automatically attach `📥 Get File` buttons to posts dropped in your DB channel.
+- **Moderation & Pin Broadcast:** `/ban`, `/unban`, `/banlist`, `/broadcast`, `/pbroadcast`.
+- **Hybrid Database:** MongoDB (recommended on Render) with automatic SQLite fallback + 0ms RAM settings cache.
 
-## 🚀 Quick Deploy
-1. Upload this folder to your **GitHub Repository**.
-2. Set Environment Variables (`API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID`, `DB_CHANNEL_ID`, optional `MONGO_URI`).
-3. Make the bot **Admin** in your `DB_CHANNEL_ID`.
-4. Deploy on **Render / Koyeb / Railway / Heroku / VPS** (`python3 bot.py`).
-5. Send `/settings` to customize everything live!
+## 📁 Folder Structure
+- `bot.py`, `config.py`, `web_server.py`
+- `helper/database.py`, `helper/utils.py`
+- `plugins/delivery.py`, `plugins/settings.py`, `plugins/join_request.py`, `plugins/pro_users.py`, `plugins/channel_post.py`, `plugins/batch.py`, `plugins/template.py`, `plugins/autolink.py`, `plugins/start.py`, `plugins/admin.py`
+
+## 🚀 Render Deploy
+1. Push this project to GitHub.
+2. Create a **Web Service** on Render -> Build: `pip install -r requirements.txt`, Start: `python3 bot.py`.
+3. Add Env Vars: `API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID`, `DB_CHANNEL_ID`, `MONGO_URI`.
+4. Send `/settings` to your bot and customize everything live!

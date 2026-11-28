@@ -1,10 +1,12 @@
 """
-Full Live Custom /settings Panel, Inline Callbacks & Value Input Handler.
+Full Live Custom /settings Panel (Zero-Restart Control).
+Includes 1-Tap Join-Request Mode toggle per Force-Sub channel!
 """
 
 import html
 import logging
-from typing import Dict, List, Optional, Tuple
+import time
+from typing import Dict, Optional, Tuple
 
 from pyrogram import Client, filters
 from pyrogram.types import (
@@ -15,11 +17,13 @@ from pyrogram.types import (
 )
 
 from config import Config
-from database import db
-from utils import (
+from helper.database import db
+from helper.utils import (
+    INVITE_LINK_CACHE,
     USER_STATES,
     format_duration,
     is_admin,
+    normalize_fsub_channels,
     runtime,
     safe_edit,
     shorten_url,
@@ -36,7 +40,7 @@ EDIT_PROMPTS: Dict[str, str] = {
     "verify_expire": "⏳ Send <b>Verify Pass Duration in seconds</b> (e.g., <code>43200</code> = 12h):",
     "tutorial_url": "📺 Send your <b>Tutorial URL</b> (https://...) or <code>none</code> to remove:",
     "start_text": "✏️ Send new <b>Start Message</b> (placeholders: <code>{mention}</code>, <code>{first}</code>, <code>{id}</code>):",
-    "start_pic": "🖼️ Send a <b>Photo</b> or image URL for Start Welcome Photo:",
+    "start_pic": "🖼️ Send a <b>Photo</b> or direct Image URL for Start Welcome Photo:",
     "force_sub_text": "✏️ Send new <b>Force-Subscribe Message</b> (HTML allowed):",
     "custom_caption": "✏️ Send new <b>Custom Caption</b> (placeholders: <code>{filename}</code>, <code>{filesize}</code>, <code>{caption}</code>):",
     "add_quality": "➕ Send a <b>New Quality Label</b> (e.g., <code>4K</code>, <code>HDRip</code>, <code>360p</code>):",
@@ -45,7 +49,6 @@ EDIT_PROMPTS: Dict[str, str] = {
     "template_row": "✏️ Send new <b>Template Row Format</b> (use <code>{quality}</code> & <code>{link}</code>):",
     "template_footer": "✏️ Send new <b>Template Footer</b> (or <code>none</code> to clear):",
     "add_fsub": "📢 Send <b>Channel ID</b> (e.g., <code>-1001234567890</code>) OR forward a post from that channel:",
-    "rem_fsub": "➖ Send <b>Channel ID</b> to remove:",
     "add_admin": "👤 Send numeric <b>Telegram User ID</b> to promote as Admin:",
     "rem_admin": "👤 Send numeric <b>Telegram User ID</b> to remove from Admins:",
 }
@@ -57,11 +60,11 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
     sh = "🟢 ON" if s["shortener_enabled"] else "🔴 OFF"
     pr = "🟢 ON" if s["protect_content"] else "🔴 OFF"
     pub = "🟢 Public" if s["public_mode"] else "🔒 Admins Only"
-    fsub_cnt = len(s.get("force_sub_channels", []))
+    fsub_cnt = len(normalize_fsub_channels(s.get("force_sub_channels", [])))
     q_list = ", ".join(s.get("template_qualities", []))
 
     text = (
-        "⚙️ <b>Bot Master Control Panel</b>\n"
+        "⚙️ <b>UltraFileStoreBot v2.0 Master Panel</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"⏱️ <b>Auto-Delete:</b> {ad} (<code>{format_duration(s['auto_delete_time'])}</code>)\n"
         f"🔗 <b>URL Shortener:</b> {sh} (<code>{s['shortener_mode'].upper()}</code>)\n"
@@ -70,7 +73,7 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
         f"🛡️ <b>Protect Content:</b> {pr}\n"
         f"🌐 <b>Auto-Link Access:</b> {pub}\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Select a category below to customize live:"
+        "Tap any section below to customize live:"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -83,8 +86,8 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton("🎬 Templates", callback_data="set:templates"),
             ],
             [
-                InlineKeyboardButton("📢 Force-Sub", callback_data="set:fsub"),
-                InlineKeyboardButton("🛡️ Security & Admins", callback_data="set:security"),
+                InlineKeyboardButton("📢 Force-Sub & Req", callback_data="set:fsub"),
+                InlineKeyboardButton("🛡️ Security & Pro", callback_data="set:security"),
             ],
             [InlineKeyboardButton("❌ Close Panel", callback_data="util:close")],
         ]
@@ -136,8 +139,8 @@ def render_shortener_menu() -> Tuple[str, InlineKeyboardMarkup]:
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"• <b>Status:</b> {status}\n"
         f"• <b>Mode:</b> <code>{mode.upper()}</code>\n"
-        "   ↳ <i>DIRECT = Shortens every link</i>\n"
-        "   ↳ <i>VERIFY = User verifies once for X hours</i>\n"
+        "   ↳ <i>DIRECT = Shortens every generated link</i>\n"
+        "   ↳ <i>VERIFY = User verifies once for X hours (VIP bypasses!)</i>\n"
         f"• <b>Domain:</b> <code>{html.escape(domain)}</code>\n"
         f"• <b>API Key:</b> <code>{html.escape(api_masked)}</code>\n"
         f"• <b>Verify Expiry:</b> <code>{format_duration(int(s['verify_expire']))}</code>\n"
@@ -236,42 +239,56 @@ def render_templates_menu() -> Tuple[str, InlineKeyboardMarkup]:
 
 
 def render_fsub_menu() -> Tuple[str, InlineKeyboardMarkup]:
-    channels: List[int] = db.get_settings().get("force_sub_channels", [])
-    ch_lines = (
-        "\n".join([f"  {i+1}. <code>{cid}</code>" for i, cid in enumerate(channels)])
-        if channels
-        else "  <i>No Force-Sub channels added.</i>"
-    )
-    text = (
-        "📢 <b>Force-Subscribe Channels</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Bot must be an <b>Admin</b> with Invite Link permission in each channel.\n\n"
-        f"<b>Active Channels ({len(channels)}):</b>\n{ch_lines}"
-    )
-    kb = InlineKeyboardMarkup(
+    channels = normalize_fsub_channels(db.get_settings().get("force_sub_channels", []))
+    lines = [
+        "📢 <b>Force-Sub & Join-Request Manager</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "• <b>Normal:</b> User must join channel.",
+        "• <b>Req-Join 🚪:</b> User clicks 'Request to Join' & gets instant access!",
+        "",
+    ]
+    kb_rows = []
+    if channels:
+        lines.append(f"<b>Active Channels ({len(channels)}):</b>")
+        for idx, ch in enumerate(channels, start=1):
+            cid = ch["id"]
+            mode_lbl = "🚪 Req-Join" if ch["request"] else "📢 Normal"
+            lines.append(f"  {idx}. <code>{cid}</code> — <b>{mode_lbl}</b>")
+            kb_rows.append(
+                [
+                    InlineKeyboardButton(f"🔁 {cid} ({mode_lbl})", callback_data=f"fsub:tog:{cid}"),
+                    InlineKeyboardButton("🗑️", callback_data=f"fsub:del:{cid}"),
+                ]
+            )
+    else:
+        lines.append("<i>No Force-Sub channels added yet.</i>")
+
+    kb_rows.append(
         [
-            [
-                InlineKeyboardButton("➕ Add Channel", callback_data="edit:add_fsub"),
-                InlineKeyboardButton("➖ Remove Channel", callback_data="edit:rem_fsub"),
-            ],
-            [InlineKeyboardButton("✏️ Force-Sub Text", callback_data="edit:force_sub_text")],
-            [InlineKeyboardButton("⬅️ Back", callback_data="set:home")],
+            InlineKeyboardButton("➕ Add Channel", callback_data="edit:add_fsub"),
+            InlineKeyboardButton("✏️ FSub Message", callback_data="edit:force_sub_text"),
         ]
     )
-    return text, kb
+    kb_rows.append([InlineKeyboardButton("⬅️ Back", callback_data="set:home")])
+    return "\n".join(lines), InlineKeyboardMarkup(kb_rows)
 
 
 def render_security_menu() -> Tuple[str, InlineKeyboardMarkup]:
     s = db.get_settings()
     pr = "🟢 ON (Forward Disabled)" if s["protect_content"] else "🔴 OFF"
     pub = "🟢 ON (Anyone Auto-Link)" if s["public_mode"] else "🔒 OFF (Admins Only)"
+    ch_btn = "🟢 ON" if s.get("auto_channel_button") else "🔴 OFF"
+    pro_fsub = "🟢 ON" if s.get("pro_bypass_fsub") else "🔴 OFF"
     admins = s.get("admins", [])
     adm_list = ", ".join(str(a) for a in admins) if admins else "None (Owner only)"
+
     text = (
-        "🛡️ <b>Security & Access Controls</b>\n"
+        "🛡️ <b>Security, Automation & VIP Controls</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"• <b>Protect Content:</b> {pr}\n"
         f"• <b>Public Auto-Link Mode:</b> {pub}\n"
+        f"• <b>DB Channel Auto-Button:</b> {ch_btn}\n"
+        f"• <b>VIP Pro Bypass FSub:</b> {pro_fsub}\n"
         f"• <b>Owner ID:</b> <code>{Config.OWNER_ID}</code>\n"
         f"• <b>Extra Admins:</b> <code>{adm_list}</code>"
     )
@@ -281,13 +298,19 @@ def render_security_menu() -> Tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton(
                     f"Protect Content ({'OFF' if s['protect_content'] else 'ON'})",
                     callback_data="tog:protect_content",
-                )
-            ],
-            [
+                ),
                 InlineKeyboardButton(
                     f"Public Mode ({'OFF' if s['public_mode'] else 'ON'})",
                     callback_data="tog:public_mode",
-                )
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    f"DB Auto-Btn ({ch_btn})", callback_data="tog:auto_channel_button"
+                ),
+                InlineKeyboardButton(
+                    f"VIP FSub Skip ({pro_fsub})", callback_data="tog:pro_bypass_fsub"
+                ),
             ],
             [
                 InlineKeyboardButton("➕ Add Admin", callback_data="edit:add_admin"),
@@ -308,7 +331,7 @@ async def cmd_settings(client: Client, msg: Message) -> None:
     await msg.reply_text(text, reply_markup=kb)
 
 
-@Client.on_callback_query(filters.regex(r"^(set|tog|clear|edit|util):"))
+@Client.on_callback_query(filters.regex(r"^(set|tog|clear|edit|fsub|util):"))
 async def settings_callback_handler(client: Client, cb: CallbackQuery) -> None:
     user_id = cb.from_user.id
     data = cb.data or ""
@@ -326,11 +349,44 @@ async def settings_callback_handler(client: Client, cb: CallbackQuery) -> None:
         await cb.message.reply_text("📚 Click any shared file link to receive files immediately!")
         return
 
+    if data == "util:myplan":
+        await cb.answer()
+        doc = await db.get_user(user_id)
+        pro_until = float(doc.get("pro_until", 0))
+        now = time.time()
+        status = (
+            f"💎 VIP Pro Active ({format_duration(int(pro_until - now))})"
+            if pro_until > now
+            else "🆓 Free Plan"
+        )
+        await cb.message.reply_text(f"🪪 <b>Your Plan:</b> {status}\nUse <code>/myplan</code> for full details.")
+        return
+
     if not is_admin(user_id):
         await cb.answer("🔒 Admin access required!", show_alert=True)
         return
 
-    # Navigation
+    # 1-Tap Force-Sub Channel Toggle / Delete
+    if data.startswith("fsub:"):
+        _, action, cid_str = data.split(":", 2)
+        cid = int(cid_str)
+        channels = normalize_fsub_channels(db.get_settings().get("force_sub_channels", []))
+        if action == "tog":
+            for ch in channels:
+                if ch["id"] == cid:
+                    ch["request"] = not ch["request"]
+                    INVITE_LINK_CACHE.pop((cid, True), None)
+                    INVITE_LINK_CACHE.pop((cid, False), None)
+                    await cb.answer(f"Switched to {'Req-Join 🚪' if ch['request'] else 'Normal 📢'}")
+                    break
+        elif action == "del":
+            channels = [ch for ch in channels if ch["id"] != cid]
+            await cb.answer(f"Removed {cid}")
+        await db.update_setting("force_sub_channels", channels)
+        t, kb = render_fsub_menu()
+        await safe_edit(cb, t, kb)
+        return
+
     nav_map = {
         "set:home": render_settings_home,
         "set:autodelete": render_autodelete_menu,
@@ -345,7 +401,6 @@ async def settings_callback_handler(client: Client, cb: CallbackQuery) -> None:
         await safe_edit(cb, text, kb)
         return
 
-    # Toggles
     if data.startswith("tog:"):
         key = data.split(":", 1)[1]
         s = db.get_settings()
@@ -411,13 +466,12 @@ async def settings_callback_handler(client: Client, cb: CallbackQuery) -> None:
         stats = await db.get_stats()
         await cb.message.reply_text(
             f"📊 <b>Live Stats</b>\n"
-            f"👥 Users: <code>{stats['users']}</code> | 🔗 Links: <code>{stats['links']}</code>\n"
-            f"📥 Deliveries: <code>{stats['downloads']}</code>"
+            f"👥 Users: <code>{stats['users']}</code> | 💎 Pro: <code>{stats['pro']}</code> | 🚫 Banned: <code>{stats['banned']}</code>\n"
+            f"🔗 Links: <code>{stats['links']}</code> | 📥 Deliveries: <code>{stats['downloads']}</code>"
         )
 
 
 async def handle_setting_input(client: Client, msg: Message, field: str) -> None:
-    """Called by plugins/autolink.py when an admin is editing a setting."""
     user_id = msg.from_user.id
     text_val = (msg.text or msg.caption or "").strip()
 
@@ -428,7 +482,7 @@ async def handle_setting_input(client: Client, msg: Message, field: str) -> None
             elif text_val.startswith("http"):
                 await db.update_setting("start_pic", text_val)
             else:
-                await msg.reply_text("❌ Please send a Photo or direct Image URL.")
+                await msg.reply_text("❌ Please send a Photo or Image URL.")
                 return
             USER_STATES.pop(user_id, None)
             await msg.reply_text("✅ <b>Start Photo updated!</b>")
@@ -468,25 +522,21 @@ async def handle_setting_input(client: Client, msg: Message, field: str) -> None
             await msg.reply_text(t, reply_markup=kb)
             return
 
-        if field in ("add_fsub", "rem_fsub"):
+        if field == "add_fsub":
             cid: Optional[int] = msg.forward_from_chat.id if msg.forward_from_chat else None
             if cid is None:
                 try:
                     cid = int(text_val)
                 except ValueError:
-                    await msg.reply_text("❌ Send a valid Channel ID (e.g., <code>-1001234567890</code>).")
+                    await msg.reply_text("❌ Send a valid Channel ID (e.g., <code>-1001234567890</code>) or forward a channel post.")
                     return
-            channels = list(db.get_settings().get("force_sub_channels", []))
-            if field == "add_fsub":
-                if cid not in channels:
-                    channels.append(cid)
-                    await db.update_setting("force_sub_channels", channels)
-                    await msg.reply_text(f"✅ Added Force-Sub: <code>{cid}</code>")
+            channels = normalize_fsub_channels(db.get_settings().get("force_sub_channels", []))
+            if not any(c["id"] == cid for c in channels):
+                channels.append({"id": cid, "request": False})
+                await db.update_setting("force_sub_channels", channels)
+                await msg.reply_text(f"✅ Added Force-Sub channel: <code>{cid}</code> (Tap it below to switch Normal ↔ Req-Join!)")
             else:
-                if cid in channels:
-                    channels.remove(cid)
-                    await db.update_setting("force_sub_channels", channels)
-                    await msg.reply_text(f"✅ Removed Force-Sub: <code>{cid}</code>")
+                await msg.reply_text("ℹ️ Channel is already in Force-Sub list.")
             USER_STATES.pop(user_id, None)
             t, kb = render_fsub_menu()
             await msg.reply_text(t, reply_markup=kb)

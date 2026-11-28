@@ -1,6 +1,6 @@
 """
 Configuration & Default Settings Schema.
-Edit DEFAULT_SETTINGS here if you want custom defaults on first startup.
+All values inside DEFAULT_SETTINGS can be changed live via /settings without restart!
 """
 
 import logging
@@ -48,18 +48,19 @@ class Config:
 
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
-    # Welcome & Info Messages (HTML supported)
+    # Welcome & Force-Sub Messages (HTML supported)
     "start_text": (
         "👋 <b>Hello {mention}!</b>\n\n"
         "⚡ I am an <b>Ultra-Fast File Store Bot</b>.\n"
-        "Send me any file link to instantly receive your files!"
+        "Click any file link to receive your files instantly!"
     ),
     "start_pic": "",
     "force_sub_text": (
         "🔒 <b>Access Restricted!</b>\n\n"
-        "Please join our required channel(s) below to unlock your files, "
+        "Join / Request our required channel(s) below to unlock your files, "
         "then click <b>🔄 Try Again</b>."
     ),
+    # List of {"id": -100..., "request": False} (request=True uses Join-Request FSub!)
     "force_sub_channels": [],
 
     # Auto-Delete Controls
@@ -68,32 +69,34 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "auto_delete_msg": (
         "⏳ <b>Important Notice:</b>\n"
         "These file(s) will be automatically deleted in <b>{time}</b>.\n"
-        "📌 <i>Please forward them to your Saved Messages now!</i>"
+        "📌 <i>Forward them to your Saved Messages now!</i>"
     ),
     "after_delete_msg": (
         "🗑️ <b>Files Deleted!</b>\n\n"
         "Your files were removed automatically. Click below to get them again."
     ),
 
-    # File Delivery & Caption Settings
+    # File Delivery, Caption & Channel Automation
     "protect_content": False,
     "use_custom_caption": False,
     "custom_caption": (
         "📁 <b>{filename}</b>\n"
         "💾 <b>Size:</b> <code>{filesize}</code>\n\n"
-        "⚡ <i>Powered by File Store Bot</i>"
+        "⚡ <i>Powered by UltraFileStoreBot</i>"
     ),
     "public_mode": False,
+    "auto_channel_button": False,  # Auto-adds Share/Download button on new DB Channel posts
+    "pro_bypass_fsub": False,      # Premium users always bypass Shortener; toggle FSub bypass too
 
     # URL Shortener Controls
     "shortener_enabled": False,
-    "shortener_mode": "direct",  # "direct" or "verify"
+    "shortener_mode": "direct",  # "direct" (every link) OR "verify" (1-time token pass)
     "shortener_domain": "",
     "shortener_api": "",
     "verify_expire": 43200,
     "tutorial_url": "",
 
-    # Post / Quality Template Settings
+    # Movie / File Quality Template Settings
     "template_qualities": ["480p", "720p", "1080p"],
     "template_header": "🎬 <b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━",
     "template_row": "📀 <b>{quality}:</b> <a href='{link}'>📥 Click Here to Download</a>",

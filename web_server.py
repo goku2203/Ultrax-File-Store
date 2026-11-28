@@ -1,5 +1,5 @@
 """
-Lightweight Keep-Alive Web Server for Render / Koyeb / Railway / Heroku.
+Lightweight Keep-Alive Web Server (Render / Koyeb / Railway / Heroku).
 """
 
 import logging
@@ -7,7 +7,7 @@ import time
 from aiohttp import web
 
 from config import Config
-from utils import runtime
+from helper.utils import runtime
 
 logger = logging.getLogger("FileStoreBot.Web")
 
@@ -17,6 +17,7 @@ async def start_web_server() -> web.AppRunner:
         return web.json_response(
             {
                 "status": "running",
+                "version": "2.0-pro",
                 "bot": f"@{runtime.bot_username}",
                 "uptime_sec": int(time.time() - runtime.start_time),
             }

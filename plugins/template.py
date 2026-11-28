@@ -17,8 +17,8 @@ from pyrogram.types import (
 )
 
 from config import DEFAULT_SETTINGS
-from database import db
-from utils import (
+from helper.database import db
+from helper.utils import (
     USER_STATES,
     encode_b64,
     generate_bot_link,

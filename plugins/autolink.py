@@ -1,5 +1,6 @@
 """
-Automatic Link Generator (send any file -> instant link), /genlink & State Router.
+Automatic Link Generator (send any file or link -> instant 1-tap copyable link),
+/genlink & Central Interactive State Router.
 """
 
 import html
@@ -9,11 +10,8 @@ from pyrogram import Client, filters
 from pyrogram.types import Message
 
 from config import Config
-from database import db
-from plugins.batch import handle_batch_state
-from plugins.settings import handle_setting_input
-from plugins.template import handle_template_state
-from utils import (
+from helper.database import db
+from helper.utils import (
     USER_STATES,
     can_upload,
     create_single_link,
@@ -23,6 +21,9 @@ from utils import (
     is_admin,
     send_link_card,
 )
+from plugins.batch import handle_batch_state
+from plugins.settings import handle_setting_input
+from plugins.template import handle_template_state
 
 logger = logging.getLogger("FileStoreBot.AutoLink")
 
@@ -35,9 +36,17 @@ RESERVED_COMMANDS = [
     "post",
     "template",
     "broadcast",
+    "pbroadcast",
     "stats",
     "ping",
     "cancel",
+    "addpro",
+    "delpro",
+    "prolist",
+    "myplan",
+    "ban",
+    "unban",
+    "banlist",
 ]
 
 
@@ -50,7 +59,7 @@ async def cmd_genlink(client: Client, msg: Message) -> None:
     target = msg.reply_to_message
     if not target:
         await msg.reply_text(
-            "🔗 Reply to any file with <code>/genlink</code> — or just send any file directly!"
+            "🔗 Reply to any file with <code>/genlink</code> — or just send any file/link directly!"
         )
         return
 
@@ -75,6 +84,9 @@ async def private_message_router(client: Client, msg: Message) -> None:
     if not user:
         return
 
+    if not is_admin(user.id) and await db.is_banned(user.id):
+        return
+
     async with get_user_lock(user.id):
         state = USER_STATES.get(user.id)
         if state:
@@ -89,11 +101,10 @@ async def private_message_router(client: Client, msg: Message) -> None:
                 await handle_template_state(client, msg, state)
                 return
 
-    # Automatic Single File Link Generation
     if not can_upload(user.id):
         await msg.reply_text(
             "👋 Send me a valid file link to download files!\n"
-            "<i>(Direct file upload is restricted to Admins.)</i>"
+            "<i>(Direct file upload is currently Admins-only.)</i>"
         )
         return
 
@@ -106,17 +117,28 @@ async def private_message_router(client: Client, msg: Message) -> None:
         or msg.voice
         or msg.video_note
     )
-    if not has_media and not is_admin(user.id):
+    txt_body = (msg.text or "").strip()
+    has_link = any(prefix in txt_body for prefix in ("http://", "https://", "t.me/"))
+
+    if not has_media and not has_link and not is_admin(user.id):
         return
 
     status = await msg.reply_text("⚡ <b>Generating instant link...</b>", quote=True)
     try:
+        db_short_id = str(Config.DB_CHANNEL_ID).replace("-100", "", 1)
+        db_id = None
         if (
             msg.forward_from_chat
             and msg.forward_from_chat.id == Config.DB_CHANNEL_ID
             and msg.forward_from_message_id
         ):
             db_id = msg.forward_from_message_id
+        elif f"t.me/c/{db_short_id}/" in txt_body:
+            tail = txt_body.split(f"t.me/c/{db_short_id}/", 1)[1].split()[0].split("?")[0].rstrip("/")
+            if tail.isdigit():
+                db_id = int(tail)
+
+        if db_id:
             payload = f"get_{encode_b64(str(db_id))}"
             await db.save_link(payload, "single", [db_id], user.id)
             primary, raw, shortened = await generate_bot_link(payload)
@@ -124,7 +146,7 @@ async def private_message_router(client: Client, msg: Message) -> None:
             _, primary, raw, shortened = await create_single_link(client, msg, user.id)
 
         await status.delete()
-        await send_link_card(msg, primary, raw, shortened, label="Auto Single File")
+        await send_link_card(msg, primary, raw, shortened, label="Auto Instant")
     except Exception as exc:
         logger.error("Auto-link error: %s", exc)
         await status.edit_text(
