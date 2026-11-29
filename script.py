@@ -86,7 +86,7 @@ class Script:
     BOT_STARTED_LOG_TXT = "✅ <b>Bot Started Successfully!</b>"
 
     NEW_USER_LOG_TXT = (
-        "🆕 <b>New User Started Bot</b>\n"
+        "🆕 <blockquote><b>New User Started Bot</b></blockquote>\n"
         "👤 {mention} (<code>{user_id}</code>)\n"
         "🔖 Username: {username}"
     )
