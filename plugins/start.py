@@ -100,6 +100,10 @@ async def cmd_start(client: Client, msg: Message) -> None:
             ),
         )
 
+    args = (msg.text or "").split(maxsplit=1)
+    if len(args) > 1 and args[1].strip():
+        payload = args[1].strip()
+
         # Handle Verification Callback (Supports Per-Link & Unlimited Pass + Previous Verify Auto-Delete!)
         if payload.startswith("verify_"):
             token = payload[7:]
@@ -256,6 +260,17 @@ async def cmd_cancel(client: Client, msg: Message) -> None:
             await safe_delete_msg(msg)
         if s.get("cancel_msg_enabled", True):
             await reply_temp(client, msg, "ℹ️ Nothing active to cancel.", delete_user_msg=False)
+
+
+@Client.on_message(filters.command("ping") & filters.private)
+async def cmd_ping(client: Client, msg: Message) -> None:
+    if not user_replies_allowed(msg.from_user.id):
+        return
+    t0 = time.perf_counter()
+    m = await msg.reply_text("🏓 Pinging...")
+    ms = (time.perf_counter() - t0) * 1000
+    uptime = format_duration(int(time.time() - runtime.start_time))
+    db_mode = "MongoDB ⚡" if db.use_mongo else "SQLite Local ⚡"
     await m.edit_text(
         f"🏓 <b>Pong!</b> <code>{ms:.1f} ms</code>\n"
         f"⏱️ <b>Uptime:</b> <code>{uptime}</code>\n"
