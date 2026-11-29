@@ -16,7 +16,7 @@ async def start_web_server() -> web.AppRunner:
             {
                 "status": "running",
                 "version": "2.3-pro",
-                "bot": f"@{runtime.bot_username}",
+                "bot": f"@{runtime.bot_username}" if runtime.bot_username else "starting",
                 "uptime_sec": int(time.time() - runtime.bot_start_time),
             }
         )
@@ -28,5 +28,5 @@ async def start_web_server() -> web.AppRunner:
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", Config.PORT)
     await site.start()
-    logger.info("Web Server listening on port %s", Config.PORT)
+    logger.info("Web Server listening on 0.0.0.0:%s", Config.PORT)
     return runner

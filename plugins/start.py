@@ -107,7 +107,6 @@ async def cmd_start(client: Client, msg: Message) -> None:
     if len(args) > 1 and args[1].strip():
         payload = args[1].strip()
 
-        # Turbo 0ms Verification Callback
         if payload.startswith("verify_"):
             token = payload[7:]
             settings = db.get_settings()
@@ -159,7 +158,6 @@ async def cmd_start(client: Client, msg: Message) -> None:
         await deliver_payload(client, msg, payload)
         return
 
-    # Maintenance Mode check on bare /start for normal users
     settings = db.get_settings()
     if not is_admin(user.id) and settings.get("maintenance_mode", False):
         await msg.reply_text(

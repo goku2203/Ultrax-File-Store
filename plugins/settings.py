@@ -3,6 +3,7 @@
 import asyncio
 import html
 import logging
+import time
 from typing import Dict, Optional, Tuple
 
 from pyrogram import Client, filters
@@ -513,7 +514,6 @@ async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
         await cb.answer("🔒 Admin access required!", show_alert=True)
         return
 
-    # 3-Mode Shortener Selector
     if data.startswith("shmode:"):
         new_mode = data.split(":", 1)[1]
         if new_mode in ("direct", "per_link", "verify"):
@@ -527,7 +527,6 @@ async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
             await safe_edit(cb, t, kb)
         return
 
-    # Force-Sub Channel Mode Toggle / Delete
     if data.startswith("fsub:tog:"):
         cid = int(data.split(":")[2])
         channels = normalize_fsub_channels(db.get_settings().get("force_sub_channels", []))
@@ -682,7 +681,7 @@ async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
     if data == "util:stats":
         await cb.answer()
         stats = await db.get_stats()
-        uptime = format_duration(int(__import__("time").time() - runtime.bot_start_time))
+        uptime = format_duration(int(time.time() - runtime.bot_start_time))
         back_kb = InlineKeyboardMarkup(
             [[InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home")]]
         )

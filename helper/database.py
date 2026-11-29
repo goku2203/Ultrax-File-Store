@@ -60,15 +60,15 @@ class Database:
         def _create():
             cur = self.sqlite_conn.cursor()
             cur.execute(
-                '''
+                """
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 )
-                '''
+                """
             )
             cur.execute(
-                '''
+                """
                 CREATE TABLE IF NOT EXISTS users (
                     user_id INTEGER PRIMARY KEY,
                     joined_at REAL NOT NULL,
@@ -78,10 +78,10 @@ class Database:
                     pro_until REAL DEFAULT 0,
                     is_banned INTEGER DEFAULT 0
                 )
-                '''
+                """
             )
             cur.execute(
-                '''
+                """
                 CREATE TABLE IF NOT EXISTS links (
                     code TEXT PRIMARY KEY,
                     link_type TEXT NOT NULL,
@@ -90,24 +90,23 @@ class Database:
                     created_at REAL NOT NULL,
                     downloads INTEGER DEFAULT 0
                 )
-                '''
+                """
             )
             cur.execute(
-                '''
+                """
                 CREATE TABLE IF NOT EXISTS join_requests (
                     chat_id INTEGER NOT NULL,
                     user_id INTEGER NOT NULL,
                     ts REAL NOT NULL,
                     PRIMARY KEY (chat_id, user_id)
                 )
-                '''
+                """
             )
             self.sqlite_conn.commit()
 
         async with self._sqlite_lock:
             await asyncio.to_thread(_create)
 
-    # ---------------- SETTINGS ----------------
     async def load_settings(self) -> Dict[str, Any]:
         merged = dict(DEFAULT_SETTINGS)
         if self.use_mongo:
@@ -149,7 +148,6 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upsert)
 
-    # ---------------- USERS ----------------
     async def add_user(self, user_id: int) -> bool:
         now = time.time()
         if self.use_mongo:
@@ -260,7 +258,6 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upd)
 
-    # ---------------- PRO / VIP USERS ----------------
     async def set_pro(self, user_id: int, duration_seconds: int) -> float:
         await self.add_user(user_id)
         until = time.time() + duration_seconds
@@ -311,7 +308,6 @@ class Database:
             async with self._sqlite_lock:
                 return await asyncio.to_thread(_fetch)
 
-    # ---------------- BAN SYSTEM ----------------
     async def set_ban(self, user_id: int, banned: bool) -> None:
         await self.add_user(user_id)
         if self.use_mongo:
@@ -368,7 +364,6 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_del)
 
-    # ---------------- JOIN REQUESTS ----------------
     async def add_join_request(self, chat_id: int, user_id: int) -> None:
         now = time.time()
         if self.use_mongo:
@@ -407,7 +402,6 @@ class Database:
             async with self._sqlite_lock:
                 return await asyncio.to_thread(_chk)
 
-    # ---------------- LINKS & BATCHES ----------------
     async def save_link(
         self, code: str, link_type: str, msg_ids: List[int], created_by: int
     ) -> None:
@@ -431,11 +425,11 @@ class Database:
             def _ins():
                 cur = self.sqlite_conn.cursor()
                 cur.execute(
-                    '''
+                    """
                     INSERT OR REPLACE INTO links
                     (code, link_type, msg_ids, created_by, created_at, downloads)
                     VALUES (?, ?, ?, ?, ?, COALESCE((SELECT downloads FROM links WHERE code = ?), 0))
-                    ''',
+                    """,
                     (code, link_type, json.dumps(msg_ids), created_by, now, code),
                 )
                 self.sqlite_conn.commit()

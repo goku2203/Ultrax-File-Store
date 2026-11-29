@@ -42,7 +42,6 @@ async def deliver_payload(
     settings = db.get_settings()
     admin_user = is_admin(user.id)
 
-    # 0) Maintenance Mode Check
     if not admin_user and settings.get("maintenance_mode", False):
         await reply_temp(
             client,
@@ -52,7 +51,6 @@ async def deliver_payload(
         )
         return
 
-    # Single DB fetch for Ban + VIP Pro + Verify Expiry
     user_doc: Dict[str, Any] = {}
     if not admin_user:
         user_doc = await db.get_user(user.id)
@@ -60,13 +58,11 @@ async def deliver_payload(
             await reply_temp(client, msg, "🚫 <b>You are banned from using this bot.</b>", delay=10)
             return
 
-    # Non-blocking cleanup of previous Force-Sub prompt
     if settings.get("fsub_auto_delete", True) and user.id in FSUB_PROMPT_MSGS:
         asyncio.create_task(clear_tracked_prompts(client, FSUB_PROMPT_MSGS, user.id))
 
     is_pro = admin_user or (float(user_doc.get("pro_until", 0)) > time.time())
 
-    # 1) Force-Subscribe Check (with Custom Force-Sub Image + Auto-Delete tracking)
     skip_fsub = is_pro and bool(settings.get("pro_bypass_fsub", False))
     if not skip_fsub:
         missing = await check_force_sub(client, user.id)
@@ -112,7 +108,6 @@ async def deliver_payload(
                 )
             return
 
-    # 2) Turbo Verification Gate (0ms via Pre-Warmed Pool in Per-Link & Unlimited Modes)
     short_mode = settings.get("shortener_mode", "direct")
     if settings.get("shortener_enabled") and not is_pro and not verified_once:
         needs_verify = False
@@ -158,7 +153,6 @@ async def deliver_payload(
             )
             return
 
-    # 3) Resolve Source Chat & Message IDs
     source_chat_id = Config.DB_CHANNEL_ID
     msg_ids: List[int] = []
     link_doc = await db.get_link(payload)
@@ -194,7 +188,6 @@ async def deliver_payload(
         await reply_temp(client, msg, "❌ <b>No files found in this link!</b>", delay=8)
         return
 
-    # 4) Fetch & Send Files Rapidly
     status_msg = None
     if len(msg_ids) > 3:
         status_msg = await msg.reply_text(f"⚡ <b>Fetching {len(msg_ids)} files...</b>")
@@ -256,7 +249,6 @@ async def deliver_payload(
         await reply_temp(client, msg, "❌ <b>Could not deliver files.</b>", delay=8)
         return
 
-    # 5) Auto-Delete Control (Silent by default unless after_delete_enabled is ON)
     if settings.get("auto_delete"):
         delay = max(10, int(settings.get("auto_delete_time", 600)))
         warn_tpl = settings.get("auto_delete_msg", DEFAULT_SETTINGS["auto_delete_msg"])

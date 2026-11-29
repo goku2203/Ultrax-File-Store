@@ -16,17 +16,28 @@ from script import Script
 logger = logging.getLogger("FileStoreBot.Config")
 
 
+def _safe_int(key: str, default: int = 0) -> int:
+    raw = os.environ.get(key, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        logger.error("Invalid integer for %s: %r", key, raw)
+        return default
+
+
 class Config:
-    API_ID: int = int(os.environ.get("API_ID", "0"))
+    API_ID: int = _safe_int("API_ID", 0)
     API_HASH: str = os.environ.get("API_HASH", "").strip()
     BOT_TOKEN: str = os.environ.get("BOT_TOKEN", "").strip()
-    OWNER_ID: int = int(os.environ.get("OWNER_ID", "0"))
-    DB_CHANNEL_ID: int = int(os.environ.get("DB_CHANNEL_ID", "0"))
-    LOG_CHANNEL_ID: int = int(os.environ.get("LOG_CHANNEL_ID", "0") or "0")
+    OWNER_ID: int = _safe_int("OWNER_ID", 0)
+    DB_CHANNEL_ID: int = _safe_int("DB_CHANNEL_ID", 0)
+    LOG_CHANNEL_ID: int = _safe_int("LOG_CHANNEL_ID", 0)
     MONGO_URI: str = os.environ.get("MONGO_URI", "").strip()
-    DB_NAME: str = os.environ.get("DB_NAME", "UltraFileStoreBot").strip()
-    PORT: int = int(os.environ.get("PORT", "8080"))
-    WORKERS: int = int(os.environ.get("WORKERS", "32"))
+    DB_NAME: str = os.environ.get("DB_NAME", "UltraFileStoreBot").strip() or "UltraFileStoreBot"
+    PORT: int = _safe_int("PORT", 8080)
+    WORKERS: int = _safe_int("WORKERS", 32)
     SQLITE_PATH: str = os.environ.get("SQLITE_PATH", "filestore.db")
 
     @classmethod
@@ -48,7 +59,6 @@ class Config:
 
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
-    # Welcome, Info & Force-Sub
     "start_text": Script.START_TXT,
     "start_pic": "",
     "about_text": Script.ABOUT_TXT,
@@ -59,7 +69,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "force_sub_channels": [],
     "fsub_auto_delete": True,
 
-    # Auto-Delete Suite
     "auto_delete": True,
     "auto_delete_time": 600,
     "auto_delete_msg": Script.AUTO_DELETE_MSG_TXT,
@@ -71,11 +80,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "settings_delete_time": 5,
     "temp_msg_auto_delete": True,
 
-    # Cancel Action Control
     "cancel_msg_enabled": True,
     "cancel_msg": Script.CANCEL_MSG_TXT,
 
-    # File Delivery, Caption, Silent Mode & Automation
     "protect_content": False,
     "use_custom_caption": False,
     "custom_caption": Script.CUSTOM_CAPTION_TXT,
@@ -85,7 +92,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "pro_bypass_fsub": False,
     "log_channel_id": Config.LOG_CHANNEL_ID,
 
-    # User Controls & Maintenance Mode
     "maintenance_mode": False,
     "maintenance_msg": Script.MAINTENANCE_MSG_TXT,
     "show_btn_myplan": True,
@@ -93,7 +99,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "show_btn_help": True,
     "show_btn_admin": True,
 
-    # URL Shortener Controls (3 Modes: direct | per_link | verify) + Turbo Verify Pool
     "shortener_enabled": False,
     "shortener_mode": "direct",
     "shortener_domain": "",
@@ -102,7 +107,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "verify_expire": 43200,
     "tutorial_url": "",
 
-    # Quality Post Template Builder
     "template_qualities": ["480p", "720p", "1080p"],
     "template_header": "🎬 <b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━",
     "template_row": "📀 <b>{quality}:</b> <a href='{link}'>📥 Download Now</a>",
@@ -110,6 +114,5 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "template_button_mode": False,
     "auto_shorten_template": True,
 
-    # Extra Admins
     "admins": [],
 }

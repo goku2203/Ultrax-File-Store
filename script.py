@@ -3,7 +3,6 @@
 
 
 class Script:
-    # Start & User Info Pages
     START_TXT = (
         "👋 <b>Hello {mention}!</b>\n\n"
         "⚡ I am an <b>Ultra-Fast File Store Bot</b>.\n"
@@ -35,7 +34,6 @@ class Script:
         "Contact the Bot Owner directly!"
     )
 
-    # Force-Sub, Auto-Delete & Caption Defaults
     FORCE_SUB_TXT = (
         "🔒 <b>Access Restricted!</b>\n\n"
         "Please join / request our required channel(s) below to unlock your files, "
@@ -65,7 +63,6 @@ class Script:
         "Please try again in a few minutes!"
     )
 
-    # Verification Texts
     VERIFY_REQ_TXT = (
         "🔐 <b>Verification Required!</b>\n\n"
         "Complete a quick 1-step verification to unlock "
@@ -86,7 +83,6 @@ class Script:
         "✅ <b>Verified!</b> Delivering your file(s) now..."
     )
 
-    # Log Channel Messages
     BOT_STARTED_LOG_TXT = "✅ <b>Bot Started Successfully!</b>"
 
     NEW_USER_LOG_TXT = (
@@ -95,7 +91,6 @@ class Script:
         "🔖 Username: {username}"
     )
 
-    # Button Labels
     BTN_MY_PLAN = "🪪 My Plan"
     BTN_ABOUT = "ℹ️ About"
     BTN_HELP = "📚 Help"

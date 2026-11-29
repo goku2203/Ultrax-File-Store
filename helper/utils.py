@@ -52,7 +52,6 @@ class RuntimeState:
 
 runtime = RuntimeState()
 
-# Fast In-Memory Caches, State Machine & Auto-Delete Trackers
 SHORTLINK_CACHE: OrderedDict[str, str] = OrderedDict()
 MAX_SHORTLINK_CACHE = 1000
 INVITE_LINK_CACHE: Dict[Tuple[int, bool], Tuple[str, float]] = {}
@@ -63,7 +62,6 @@ FSUB_PROMPT_MSGS: Dict[int, List[Tuple[int, int]]] = {}
 VERIFY_PROMPT_MSGS: Dict[int, List[Tuple[int, int]]] = {}
 VERIFY_SUCCESS_MSGS: Dict[int, List[Tuple[int, int]]] = {}
 
-# Turbo Verify Engine: Pre-shortened token pool + 0ms RAM verify lookup
 VERIFY_POOL: List[Tuple[str, str]] = []
 VERIFY_POOL_SIZE = 6
 VERIFY_POOL_LOCK = asyncio.Lock()

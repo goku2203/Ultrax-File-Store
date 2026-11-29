@@ -293,7 +293,6 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
         state["data"]["msg_ids"].append(db_id)
         total = len(state["data"]["msg_ids"])
 
-        # Auto-delete uploaded file & update SAME Finish Batch panel in-place!
         await safe_delete_msg(msg)
 
         t, kb = build_upload_panel(total)

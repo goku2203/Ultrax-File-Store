@@ -103,7 +103,6 @@ async def private_router(client: Client, msg: Message) -> None:
                 await handle_template_state(client, msg, state)
                 return
 
-    # Silent Mode for normal users: ZERO reaction/reply unless enabled or Public Mode is ON
     if not can_upload(user.id):
         if user_replies_allowed(user.id):
             await reply_temp(
