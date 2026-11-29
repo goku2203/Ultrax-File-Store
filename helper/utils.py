@@ -520,6 +520,57 @@ async def send_link_card(
     else:
         lines.append(f"🔗 <b>Shareable Link (Tap to Copy):</b>\n<code>{primary_url}</code>")
 
+    text = "\n\n".join(lines)
+    share_url = f"https://t.me/share/url?url={quote(primary_url)}"
+
+    # 1) Send via Official Telegram Bot API for 100% guaranteed Native 1-Tap Copy Button
+    #    (Works across ALL Pyrofork/Pyrogram versions even when CopyTextButton is missing!)
+    if runtime.http_session and Config.BOT_TOKEN and len(primary_url) <= 256:
+        if shortened and len(raw_url) <= 256:
+            bot_api_kb = [
+                [
+                    {"text": "📋 Copy Short Link", "copy_text": {"text": primary_url}},
+                    {"text": "📋 Copy Direct Link", "copy_text": {"text": raw_url}},
+                ],
+                [
+                    {"text": "🚀 Open Link", "url": primary_url},
+                    {"text": "📤 Share", "url": share_url},
+                ],
+            ]
+        else:
+            bot_api_kb = [
+                [
+                    {"text": "📋 Copy Link", "copy_text": {"text": primary_url}},
+                ],
+                [
+                    {"text": "🚀 Open Link", "url": primary_url},
+                    {"text": "📤 Share", "url": share_url},
+                ],
+            ]
+
+        try:
+            api_url = f"https://api.telegram.org/bot{Config.BOT_TOKEN}/sendMessage"
+            payload_json = {
+                "chat_id": msg.chat.id,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "reply_markup": {"inline_keyboard": bot_api_kb},
+            }
+            async with runtime.http_session.post(
+                api_url,
+                json=payload_json,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status == 200:
+                    res_data = await resp.json()
+                    if res_data.get("ok"):
+                        return
+                logger.warning("Bot API copy_text send failed (HTTP %s)", resp.status)
+        except Exception as exc:
+            logger.warning("Bot API send_link_card fallback triggered: %s", exc)
+
+    # 2) Safe fallback via Pyrogram Client if Bot API HTTP is temporarily unreachable
     buttons = []
     if CopyTextButton is not None:
         if shortened:
@@ -545,13 +596,11 @@ async def send_link_card(
     buttons.append(
         [
             InlineKeyboardButton("🚀 Open Link", url=primary_url),
-            InlineKeyboardButton(
-                "📤 Share", url=f"https://t.me/share/url?url={quote(primary_url)}"
-            ),
+            InlineKeyboardButton("📤 Share", url=share_url),
         ]
     )
     await msg.reply_text(
-        "\n\n".join(lines),
+        text,
         reply_markup=InlineKeyboardMarkup(buttons),
         disable_web_page_preview=True,
     )
