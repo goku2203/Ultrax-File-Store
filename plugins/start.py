@@ -1,12 +1,10 @@
-"""
-User & Admin Start Page, Smooth Inline Navigation (start:home / myplan / about / help / admin),
-Verify Success Auto-Delete & Silent-Mode Safe Commands.
-"""
+# User & Admin Start Page, Smooth Inline Navigation & Turbo 0ms Verify Callback
 
+import asyncio
 import html
 import logging
 import time
-from typing import Tuple
+from typing import Optional, Tuple
 
 from pyrogram import Client, filters
 from pyrogram.types import (
@@ -17,8 +15,11 @@ from pyrogram.types import (
     User,
 )
 
+from config import DEFAULT_SETTINGS
 from helper.database import db
 from helper.utils import (
+    ACTIVE_VERIFY_TOKENS,
+    KNOWN_USERS_SET,
     USER_STATES,
     VERIFY_PROMPT_MSGS,
     VERIFY_SUCCESS_MSGS,
@@ -41,8 +42,7 @@ from script import Script
 logger = logging.getLogger("FileStoreBot.Start")
 
 
-def build_start_view(user: User) -> Tuple[str, InlineKeyboardMarkup]:
-    """Builds the Start Page text & buttons for either Admin or Normal User."""
+def build_start_view(user: User) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
     settings = db.get_settings()
     first = html.escape(user.first_name or "User")
     last = html.escape(user.last_name or "")
@@ -68,68 +68,81 @@ def build_start_view(user: User) -> Tuple[str, InlineKeyboardMarkup]:
             ],
         ]
     else:
-        # User Side: Strictly 4 clean buttons — My Plan, About, Help, Admin!
-        buttons = [
-            [
-                InlineKeyboardButton(Script.BTN_MY_PLAN, callback_data="start:myplan"),
-                InlineKeyboardButton(Script.BTN_ABOUT, callback_data="start:about"),
-            ],
-            [
-                InlineKeyboardButton(Script.BTN_HELP, callback_data="start:help"),
-                InlineKeyboardButton(Script.BTN_ADMIN, callback_data="start:admin"),
-            ],
-        ]
+        enabled_btns = []
+        if settings.get("show_btn_myplan", True):
+            enabled_btns.append(InlineKeyboardButton(Script.BTN_MY_PLAN, callback_data="start:myplan"))
+        if settings.get("show_btn_about", True):
+            enabled_btns.append(InlineKeyboardButton(Script.BTN_ABOUT, callback_data="start:about"))
+        if settings.get("show_btn_help", True):
+            enabled_btns.append(InlineKeyboardButton(Script.BTN_HELP, callback_data="start:help"))
+        if settings.get("show_btn_admin", True):
+            enabled_btns.append(InlineKeyboardButton(Script.BTN_ADMIN, callback_data="start:admin"))
+        buttons = [enabled_btns[i : i + 2] for i in range(0, len(enabled_btns), 2)]
 
-    return welcome, InlineKeyboardMarkup(buttons)
+    return welcome, InlineKeyboardMarkup(buttons) if buttons else None
 
 
 @Client.on_message(filters.command("start") & filters.private)
 async def cmd_start(client: Client, msg: Message) -> None:
     user = msg.from_user
-    is_new = await db.add_user(user.id)
     USER_STATES.pop(user.id, None)
 
-    if is_new:
-        first = html.escape(user.first_name or "User")
-        mention = f"<a href='tg://user?id={user.id}'>{first}</a>"
-        uname = f"@{user.username}" if user.username else "None"
-        await send_log(
-            client,
-            Script.NEW_USER_LOG_TXT.format(
-                mention=mention, user_id=user.id, username=uname
-            ),
-        )
+    if user.id not in KNOWN_USERS_SET:
+        KNOWN_USERS_SET.add(user.id)
+        is_new = await db.add_user(user.id)
+        if is_new:
+            first = html.escape(user.first_name or "User")
+            mention = f"<a href='tg://user?id={user.id}'>{first}</a>"
+            uname = f"@{user.username}" if user.username else "None"
+            asyncio.create_task(
+                send_log(
+                    client,
+                    Script.NEW_USER_LOG_TXT.format(
+                        mention=mention, user_id=user.id, username=uname
+                    ),
+                )
+            )
 
     args = (msg.text or "").split(maxsplit=1)
     if len(args) > 1 and args[1].strip():
         payload = args[1].strip()
 
-        # Handle Verification Callback (Supports Per-Link & Unlimited Pass + Previous Verify Auto-Delete!)
+        # Turbo 0ms Verification Callback
         if payload.startswith("verify_"):
             token = payload[7:]
-            user_doc = await db.get_user(user.id)
             settings = db.get_settings()
 
-            # Immediately auto-delete any previous verify prompt & previous verify success!
-            await clear_tracked_prompts(client, VERIFY_PROMPT_MSGS, user.id)
-            await clear_tracked_prompts(client, VERIFY_SUCCESS_MSGS, user.id)
+            if user.id in VERIFY_PROMPT_MSGS:
+                asyncio.create_task(clear_tracked_prompts(client, VERIFY_PROMPT_MSGS, user.id))
+            if user.id in VERIFY_SUCCESS_MSGS:
+                asyncio.create_task(clear_tracked_prompts(client, VERIFY_SUCCESS_MSGS, user.id))
 
-            if user_doc.get("verify_token") and user_doc.get("verify_token") == token:
-                pending = user_doc.get("pending_payload", "")
+            pending = ""
+            valid = False
+            ram_entry = ACTIVE_VERIFY_TOKENS.get(token)
+            if ram_entry and ram_entry.get("user_id") == user.id:
+                ACTIVE_VERIFY_TOKENS.pop(token, None)
+                pending = ram_entry.get("payload", "")
+                valid = True
+            else:
+                user_doc = await db.get_user(user.id)
+                if user_doc.get("verify_token") and user_doc.get("verify_token") == token:
+                    pending = user_doc.get("pending_payload", "")
+                    valid = True
+
+            if valid:
                 short_mode = settings.get("shortener_mode", "direct")
-
                 if short_mode == "per_link":
-                    await db.consume_verify_token(user.id)
+                    asyncio.create_task(db.consume_verify_token(user.id))
                     ok_text = Script.VERIFY_PER_LINK_SUCCESS_TXT
                 else:
                     expire = int(settings.get("verify_expire", 43200))
-                    await db.mark_verified(user.id, expire)
+                    asyncio.create_task(db.mark_verified(user.id, expire))
                     ok_text = Script.VERIFY_SUCCESS_TXT.format(expire=format_duration(expire))
 
                 ok_msg = await msg.reply_text(ok_text)
                 VERIFY_SUCCESS_MSGS.setdefault(user.id, []).append((ok_msg.chat.id, ok_msg.id))
 
-                # Auto-Delete 'Verification Successful!' message (Controlled via /settings)
                 if settings.get("verify_success_auto_delete", True):
                     ver_del_sec = max(3, int(settings.get("verify_success_delete_time", 15)))
                     schedule_delete_msgs(client, ok_msg.chat.id, [ok_msg.id], ver_del_sec)
@@ -146,8 +159,17 @@ async def cmd_start(client: Client, msg: Message) -> None:
         await deliver_payload(client, msg, payload)
         return
 
+    # Maintenance Mode check on bare /start for normal users
+    settings = db.get_settings()
+    if not is_admin(user.id) and settings.get("maintenance_mode", False):
+        await msg.reply_text(
+            settings.get("maintenance_msg", DEFAULT_SETTINGS["maintenance_msg"]),
+            disable_web_page_preview=True,
+        )
+        return
+
     welcome, kb = build_start_view(user)
-    start_pic = db.get_settings().get("start_pic", "").strip()
+    start_pic = settings.get("start_pic", "").strip()
     if start_pic:
         try:
             await msg.reply_photo(photo=start_pic, caption=welcome, reply_markup=kb)
@@ -159,107 +181,68 @@ async def cmd_start(client: Client, msg: Message) -> None:
 
 
 @Client.on_callback_query(filters.regex(r"^start:"))
-async def start_navigation_callbacks(client: Client, cb: CallbackQuery) -> None:
-    """Handles smooth in-place edits for Home, My Plan, About, Help & Admin pages!"""
+async def start_nav_callbacks(client: Client, cb: CallbackQuery) -> None:
     action = cb.data.split(":", 1)[1]
     user = cb.from_user
     settings = db.get_settings()
+    back_kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home")]]
+    )
 
     if action == "home":
-        USER_STATES.pop(user.id, None)
         welcome, kb = build_start_view(user)
         await safe_edit(cb, welcome, kb)
         await cb.answer()
         return
 
-    back_kb = InlineKeyboardMarkup(
-        [[InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home")]]
-    )
-
     if action == "myplan":
-        plan_txt = await build_plan_text(user.id)
-        await safe_edit(cb, plan_txt, back_kb)
+        txt = await build_plan_text(user.id)
+        await safe_edit(cb, txt, back_kb)
         await cb.answer()
         return
 
     if action == "about":
-        raw_about = settings.get("about_text", Script.ABOUT_TXT)
+        raw = settings.get("about_text", Script.ABOUT_TXT)
         try:
-            about_txt = raw_about.format(bot_username=runtime.bot_username)
+            txt = raw.format(bot_username=runtime.bot_username)
         except Exception:
-            about_txt = raw_about
-        await safe_edit(cb, about_txt, back_kb)
+            txt = raw
+        await safe_edit(cb, txt, back_kb)
         await cb.answer()
         return
 
     if action == "help":
-        help_txt = settings.get("help_text", Script.HELP_TXT)
-        await safe_edit(cb, help_txt, back_kb)
+        txt = settings.get("help_text", Script.HELP_TXT)
+        await safe_edit(cb, txt, back_kb)
         await cb.answer()
         return
 
     if action == "admin":
-        admin_txt = settings.get("admin_text", Script.ADMIN_TXT)
-        contact_url = (settings.get("admin_contact_url") or Script.ADMIN_CONTACT_URL).strip()
-        rows = []
-        if contact_url.startswith("http"):
-            rows.append([InlineKeyboardButton("📩 Contact Admin", url=contact_url)])
-        rows.append([InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home")])
-        await safe_edit(cb, admin_txt, InlineKeyboardMarkup(rows))
+        txt = settings.get("admin_text", Script.ADMIN_TXT)
+        await safe_edit(cb, txt, back_kb)
         await cb.answer()
+        return
 
 
 @Client.on_message(filters.command("help") & filters.private)
 async def cmd_help(client: Client, msg: Message) -> None:
     if not user_replies_allowed(msg.from_user.id):
         return
+    base = db.get_settings().get("help_text", Script.HELP_TXT)
     if is_admin(msg.from_user.id):
-        admin_help = (
-            "🛠️ <b>Admin Commands:</b>\n"
-            "• <b>Send any File / Link</b> — Instant copyable link!\n"
-            "• <code>/settings</code> — Master live settings panel\n"
-            "• <code>/batch</code> — Range or Multi-File Batch\n"
+        base += (
+            "\n\n🛠️ <b>Admin Commands:</b>\n"
+            "• <b>Send File/Link</b> — Instant 1-Tap Copy Link\n"
+            "• <code>/settings</code> — Live Master Control Panel\n"
+            "• <code>/batch</code> — Fast Range (DB/Private) &amp; Multi-File Batch\n"
             "• <code>/post</code> — Quality Template Builder (480p/720p/1080p)\n"
-            "• <code>/genlink</code> — Reply to file for link\n"
-            "• <code>/addpro</code> / <code>/delpro</code> / <code>/prolist</code> — VIP Users\n"
+            "• <code>/genlink</code> — Reply to file for instant link\n"
+            "• <code>/addpro</code> / <code>/delpro</code> / <code>/prolist</code> — VIP Pro\n"
             "• <code>/ban</code> / <code>/unban</code> / <code>/banlist</code> — Moderation\n"
-            "• <code>/broadcast</code> & <code>/pbroadcast</code> (Pin) — Broadcast\n"
+            "• <code>/broadcast</code> / <code>/pbroadcast</code> — Broadcast (+Pin)\n"
             "• <code>/stats</code> | <code>/ping</code> | <code>/cancel</code>"
         )
-        await msg.reply_text(admin_help)
-    else:
-        await msg.reply_text(db.get_settings().get("help_text", Script.HELP_TXT))
-
-
-@Client.on_message(filters.command("cancel") & filters.private)
-async def cmd_cancel(client: Client, msg: Message) -> None:
-    if not user_replies_allowed(msg.from_user.id):
-        return
-    s = db.get_settings()
-    del_on = bool(s.get("settings_auto_delete", True))
-    state = USER_STATES.pop(msg.from_user.id, None)
-    if state:
-        # Clean up any hanging prompt or builder messages + /cancel command
-        ids_to_clean = list(state.get("data", {}).get("cleanup_ids", []))
-        prompt_id = state.get("data", {}).get("prompt_msg_id")
-        if prompt_id:
-            ids_to_clean.append(prompt_id)
-        if ids_to_clean:
-            await delete_message_ids(client, msg.chat.id, ids_to_clean)
-        if del_on:
-            await safe_delete_msg(msg)
-
-        # Honor Settings ON/OFF toggle & Custom Cancel Message!
-        if s.get("cancel_msg_enabled", True):
-            cancel_txt = s.get("cancel_msg", Script.CANCEL_TXT)
-            toast = await client.send_message(msg.chat.id, cancel_txt)
-            if del_on or s.get("temp_msg_auto_delete", True):
-                schedule_delete_msgs(client, toast.chat.id, [toast.id], int(s.get("settings_delete_time", 5)))
-    else:
-        if del_on:
-            await safe_delete_msg(msg)
-        if s.get("cancel_msg_enabled", True):
-            await reply_temp(client, msg, "ℹ️ Nothing active to cancel.", delete_user_msg=False)
+    await msg.reply_text(base, disable_web_page_preview=True)
 
 
 @Client.on_message(filters.command("ping") & filters.private)
@@ -269,12 +252,37 @@ async def cmd_ping(client: Client, msg: Message) -> None:
     t0 = time.perf_counter()
     m = await msg.reply_text("🏓 Pinging...")
     ms = (time.perf_counter() - t0) * 1000
-    uptime = format_duration(int(time.time() - runtime.start_time))
-    db_mode = "MongoDB ⚡" if db.use_mongo else "SQLite Local ⚡"
+    uptime = format_duration(int(time.time() - runtime.bot_start_time))
     await m.edit_text(
         f"🏓 <b>Pong!</b> <code>{ms:.1f} ms</code>\n"
-        f"⏱️ <b>Uptime:</b> <code>{uptime}</code>\n"
-        f"🗄️ <b>Database:</b> <code>{db_mode}</code>"
+        f"⏱️ <b>Uptime:</b> <code>{uptime}</code>"
     )
     if db.get_settings().get("temp_msg_auto_delete", True):
-        schedule_delete_msgs(client, m.chat.id, [m.id, msg.id], 15)
+        schedule_delete_msgs(client, msg.chat.id, [m.id, msg.id], 12)
+
+
+@Client.on_message(filters.command("cancel") & filters.private)
+async def cmd_cancel(client: Client, msg: Message) -> None:
+    if not user_replies_allowed(msg.from_user.id):
+        return
+    settings = db.get_settings()
+    state = USER_STATES.pop(msg.from_user.id, None)
+    if state:
+        data = state.get("data", {})
+        cids = list(data.get("cleanup_ids", []))
+        if data.get("prompt_id"):
+            cids.append(data["prompt_id"])
+        if cids:
+            await delete_message_ids(client, msg.chat.id, cids)
+        if settings.get("cancel_msg_enabled", True):
+            cancel_txt = settings.get("cancel_msg", Script.CANCEL_MSG_TXT)
+            await reply_temp(client, msg, cancel_txt, delay=5, delete_user_msg=True)
+        else:
+            await safe_delete_msg(msg)
+    else:
+        if settings.get("cancel_msg_enabled", True):
+            await reply_temp(
+                client, msg, "ℹ️ Nothing active to cancel.", delay=4, delete_user_msg=True
+            )
+        else:
+            await safe_delete_msg(msg)

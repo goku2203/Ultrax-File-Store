@@ -1,12 +1,9 @@
-"""
-Core Utilities: Runtime State, Log Channel Sender, Photo-Aware safe_edit,
-Universal Auto-Delete, Force-Sub & Verify Prompt Cleanup, Shortener & 1-Tap Copy Cards.
-"""
+# Core Utilities: Turbo Verify Pool, Log Channel, Photo-Aware safe_edit,
+# Universal Auto-Delete, Force-Sub & Verify Cleanup, Shortener & 1-Tap Copy Cards
 
 import asyncio
 import base64
 import html
-import inspect
 import json
 import logging
 import re
@@ -36,30 +33,41 @@ from pyrogram.types import (
     Message,
 )
 
+try:
+    from pyrogram.types import CopyTextButton
+except ImportError:
+    CopyTextButton = None
+
 from config import Config
 from helper.database import db
 
 logger = logging.getLogger("FileStoreBot.Utils")
 
 
-class Runtime:
+class RuntimeState:
     bot_username: str = ""
-    start_time: float = time.time()
+    bot_start_time: float = time.time()
     http_session: Optional[aiohttp.ClientSession] = None
 
 
-runtime = Runtime()
+runtime = RuntimeState()
 
 # Fast In-Memory Caches, State Machine & Auto-Delete Trackers
 SHORTLINK_CACHE: OrderedDict[str, str] = OrderedDict()
 MAX_SHORTLINK_CACHE = 1000
 INVITE_LINK_CACHE: Dict[Tuple[int, bool], Tuple[str, float]] = {}
+KNOWN_USERS_SET = set()
 USER_STATES: Dict[int, Dict[str, Any]] = {}
 USER_LOCKS: Dict[int, asyncio.Lock] = {}
-# Tracks Force-Sub & Verify prompt/success messages per user for instant auto-delete!
 FSUB_PROMPT_MSGS: Dict[int, List[Tuple[int, int]]] = {}
 VERIFY_PROMPT_MSGS: Dict[int, List[Tuple[int, int]]] = {}
 VERIFY_SUCCESS_MSGS: Dict[int, List[Tuple[int, int]]] = {}
+
+# Turbo Verify Engine: Pre-shortened token pool + 0ms RAM verify lookup
+VERIFY_POOL: List[Tuple[str, str]] = []
+VERIFY_POOL_SIZE = 6
+VERIFY_POOL_LOCK = asyncio.Lock()
+ACTIVE_VERIFY_TOKENS: Dict[str, Dict[str, Any]] = {}
 
 
 def get_user_lock(user_id: int) -> asyncio.Lock:
@@ -69,9 +77,7 @@ def get_user_lock(user_id: int) -> asyncio.Lock:
 
 
 def is_admin(user_id: int) -> bool:
-    if user_id == Config.OWNER_ID:
-        return True
-    return user_id in db.get_settings().get("admins", [])
+    return user_id == Config.OWNER_ID or user_id in db.get_settings().get("admins", [])
 
 
 def can_upload(user_id: int) -> bool:
@@ -79,23 +85,21 @@ def can_upload(user_id: int) -> bool:
 
 
 def user_replies_allowed(user_id: int) -> bool:
-    """Admins always get replies; normal users only if enabled in /settings."""
     return is_admin(user_id) or bool(db.get_settings().get("user_reply_enabled", False))
 
 
 def get_log_channel_id() -> int:
-    cid = db.get_settings().get("log_channel_id") or Config.LOG_CHANNEL_ID
+    val = db.get_settings().get("log_channel_id", Config.LOG_CHANNEL_ID)
     try:
-        return int(cid)
+        return int(val or 0)
     except Exception:
         return 0
 
 
-async def send_log(client: Client, text: str) -> bool:
-    """Sends an HTML log notification to LOG_CHANNEL_ID if configured."""
+async def send_log(client: Client, text: str) -> None:
     log_cid = get_log_channel_id()
     if not log_cid:
-        return False
+        return
     try:
         await client.send_message(
             chat_id=log_cid,
@@ -103,96 +107,24 @@ async def send_log(client: Client, text: str) -> bool:
             parse_mode=enums.ParseMode.HTML,
             disable_web_page_preview=True,
         )
-        return True
     except Exception as exc:
         logger.warning("Failed sending log to %s: %s", log_cid, exc)
-        return False
-
-
-async def safe_delete_msg(msg: Optional[Message]) -> None:
-    if not msg:
-        return
-    try:
-        await msg.delete()
-    except Exception:
-        pass
-
-
-async def delete_message_ids(client: Client, chat_id: int, msg_ids: List[int]) -> None:
-    clean_ids = [mid for mid in msg_ids if mid]
-    for i in range(0, len(clean_ids), 100):
-        chunk = clean_ids[i : i + 100]
-        try:
-            await client.delete_messages(chat_id, chunk)
-        except (MessageDeleteForbidden, MessageIdInvalid):
-            pass
-        except FloodWait as fw:
-            await asyncio.sleep(fw.value + 1)
-            try:
-                await client.delete_messages(chat_id, chunk)
-            except Exception:
-                pass
-        except Exception:
-            pass
-
-
-def schedule_delete_msgs(
-    client: Client, chat_id: int, msg_ids: List[int], delay: int = 5
-) -> None:
-    """Schedules fire-and-forget auto-deletion of any list of message IDs."""
-    async def _worker():
-        try:
-            await asyncio.sleep(max(1, int(delay)))
-            await delete_message_ids(client, chat_id, msg_ids)
-        except Exception:
-            pass
-
-    asyncio.create_task(_worker())
-
-
-async def reply_temp(
-    client: Client,
-    msg: Message,
-    text: str,
-    delay: Optional[int] = None,
-    delete_user_msg: bool = False,
-    reply_markup: Optional[InlineKeyboardMarkup] = None,
-) -> Message:
-    """Sends a temporary status/confirmation reply and auto-deletes it cleanly."""
-    s = db.get_settings()
-    sent = await msg.reply_text(
-        text, reply_markup=reply_markup, disable_web_page_preview=True
-    )
-    if delete_user_msg:
-        await safe_delete_msg(msg)
-    if s.get("temp_msg_auto_delete", True) or delay is not None:
-        sec = delay if delay is not None else int(s.get("settings_delete_time", 5))
-        schedule_delete_msgs(client, sent.chat.id, [sent.id], sec)
-    return sent
-
-
-async def clear_tracked_prompts(
-    client: Client, store: Dict[int, List[Tuple[int, int]]], user_id: int
-) -> None:
-    entries = store.pop(user_id, [])
-    for chat_id, mid in entries:
-        await delete_message_ids(client, chat_id, [mid])
 
 
 def normalize_fsub_channels(raw_list: List[Any]) -> List[Dict[str, Any]]:
-    out: List[Dict[str, Any]] = []
+    normalized = []
     seen = set()
     for item in raw_list or []:
-        if isinstance(item, int):
-            cid, req = item, False
-        elif isinstance(item, dict) and "id" in item:
-            cid, req = int(item["id"]), bool(item.get("request", False))
+        if isinstance(item, dict) and "id" in item:
+            cid = int(item["id"])
+            req = bool(item.get("req", False))
         else:
-            continue
+            cid = int(item)
+            req = False
         if cid not in seen:
             seen.add(cid)
-            out.append({"id": cid, "request": req})
-    return out
+            normalized.append({"id": cid, "req": req})
+    return normalized
 
 
 def encode_b64(text: str) -> str:
@@ -207,11 +139,12 @@ def decode_b64(encoded: str) -> str:
 def format_bytes(size: Optional[int]) -> str:
     if not size:
         return "Unknown"
+    power = 1024
     n = 0
     labels = {0: "B", 1: "KB", 2: "MB", 3: "GB", 4: "TB"}
     value = float(size)
-    while value >= 1024 and n < 4:
-        value /= 1024
+    while value >= power and n < 4:
+        value /= power
         n += 1
     return f"{value:.2f} {labels[n]}"
 
@@ -237,12 +170,12 @@ def parse_duration(raw: str) -> Optional[int]:
     s = raw.strip().lower()
     if s in ("lifetime", "permanent", "perm", "forever"):
         return 86400 * 365 * 50
-    m = re.fullmatch(r"(d+)(s|m|min|h|hr|d|w|mo|y)", s)
+    m = re.fullmatch(r"(\d+)(s|m|min|h|hr|d|w|mo|y)", s)
     if not m:
         return None
     val = int(m.group(1))
     unit = m.group(2)
-    multipliers = {
+    mult = {
         "s": 1,
         "m": 60,
         "min": 60,
@@ -252,8 +185,8 @@ def parse_duration(raw: str) -> Optional[int]:
         "w": 86400 * 7,
         "mo": 86400 * 30,
         "y": 86400 * 365,
-    }
-    return val * multipliers[unit]
+    }[unit]
+    return val * mult
 
 
 def get_media_info(msg: Message) -> Tuple[str, str]:
@@ -288,54 +221,16 @@ def build_caption(msg: Message, settings: Dict[str, Any]) -> Optional[str]:
         return original or None
 
 
-async def safe_edit_message(
-    client: Client,
-    chat_id: int,
-    message_id: int,
-    is_media: bool,
-    text: str,
-    reply_markup: Optional[InlineKeyboardMarkup] = None,
-    disable_web_page_preview: bool = True,
-) -> bool:
-    """Edits either caption (if message has photo/media) or text cleanly."""
-    try:
-        if is_media:
-            await client.edit_message_caption(
-                chat_id=chat_id,
-                message_id=message_id,
-                caption=text[:1024],
-                reply_markup=reply_markup,
-                parse_mode=enums.ParseMode.HTML,
-            )
-        else:
-            await client.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=text,
-                reply_markup=reply_markup,
-                parse_mode=enums.ParseMode.HTML,
-                disable_web_page_preview=disable_web_page_preview,
-            )
-        return True
-    except MessageNotModified:
-        return True
-    except Exception as exc:
-        logger.debug("safe_edit_message error: %s", exc)
-        return False
-
-
 async def safe_edit(
     cb: CallbackQuery,
     text: str,
     reply_markup: Optional[InlineKeyboardMarkup] = None,
     disable_web_page_preview: bool = True,
 ) -> None:
-    """Photo-aware safe_edit: seamlessly edits /start photo captions AND text panels!"""
-    is_media = bool(cb.message and cb.message.media)
     try:
-        if is_media:
+        if cb.message and cb.message.media:
             await cb.message.edit_caption(
-                caption=text[:1024],
+                caption=text,
                 reply_markup=reply_markup,
                 parse_mode=enums.ParseMode.HTML,
             )
@@ -349,16 +244,102 @@ async def safe_edit(
     except MessageNotModified:
         pass
     except Exception as exc:
-        logger.debug("safe_edit fallback (%s)", exc)
-        try:
-            await cb.message.reply_text(
+        logger.debug("safe_edit error: %s", exc)
+
+
+async def safe_edit_message(
+    client: Client,
+    chat_id: int,
+    msg_id: int,
+    is_media: bool,
+    text: str,
+    reply_markup: Optional[InlineKeyboardMarkup] = None,
+) -> bool:
+    try:
+        if is_media:
+            await client.edit_message_caption(
+                chat_id=chat_id,
+                message_id=msg_id,
+                caption=text,
+                reply_markup=reply_markup,
+                parse_mode=enums.ParseMode.HTML,
+            )
+        else:
+            await client.edit_message_text(
+                chat_id=chat_id,
+                message_id=msg_id,
                 text=text,
                 reply_markup=reply_markup,
                 parse_mode=enums.ParseMode.HTML,
-                disable_web_page_preview=disable_web_page_preview,
+                disable_web_page_preview=True,
             )
+        return True
+    except MessageNotModified:
+        return True
+    except Exception:
+        return False
+
+
+async def safe_delete_msg(msg: Optional[Message]) -> None:
+    if not msg:
+        return
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+
+
+async def delete_message_ids(client: Client, chat_id: int, msg_ids: List[int]) -> None:
+    clean = [int(i) for i in msg_ids if i]
+    if not clean:
+        return
+    for i in range(0, len(clean), 100):
+        try:
+            await client.delete_messages(chat_id, clean[i : i + 100])
         except Exception:
             pass
+
+
+def schedule_delete_msgs(
+    client: Client, chat_id: int, msg_ids: List[int], delay: int = 5
+) -> None:
+    async def _runner():
+        await asyncio.sleep(max(1, int(delay)))
+        await delete_message_ids(client, chat_id, msg_ids)
+
+    asyncio.create_task(_runner())
+
+
+async def reply_temp(
+    client: Client,
+    msg: Message,
+    text: str,
+    delay: int = 6,
+    delete_user_msg: bool = False,
+    reply_markup: Optional[InlineKeyboardMarkup] = None,
+) -> Message:
+    sent = await msg.reply_text(
+        text, reply_markup=reply_markup, disable_web_page_preview=True
+    )
+    if db.get_settings().get("temp_msg_auto_delete", True):
+        ids = [sent.id]
+        if delete_user_msg:
+            ids.append(msg.id)
+        schedule_delete_msgs(client, msg.chat.id, ids, delay)
+    return sent
+
+
+async def clear_tracked_prompts(
+    client: Client, store: Dict[int, List[Tuple[int, int]]], user_id: int
+) -> None:
+    items = store.pop(user_id, [])
+    if not items:
+        return
+    by_chat: Dict[int, List[int]] = {}
+    for cid, mid in items:
+        by_chat.setdefault(cid, []).append(mid)
+    for cid, mids in by_chat.items():
+        await delete_message_ids(client, cid, mids)
 
 
 async def shorten_url(long_url: str, force: bool = False) -> Tuple[str, bool]:
@@ -386,7 +367,7 @@ async def shorten_url(long_url: str, force: bool = False) -> Tuple[str, bool]:
     try:
         assert runtime.http_session is not None
         async with runtime.http_session.get(
-            endpoint, timeout=aiohttp.ClientTimeout(total=10)
+            endpoint, timeout=aiohttp.ClientTimeout(total=6)
         ) as resp:
             if resp.status == 200:
                 body = await resp.text()
@@ -410,6 +391,69 @@ async def shorten_url(long_url: str, force: bool = False) -> Tuple[str, bool]:
         logger.warning("Shortener error (%s): %s", domain, exc)
 
     return long_url, False
+
+
+def clear_verify_pool() -> None:
+    VERIFY_POOL.clear()
+
+
+async def refill_verify_pool(target_size: int = VERIFY_POOL_SIZE) -> int:
+    settings = db.get_settings()
+    if (
+        not runtime.bot_username
+        or not runtime.http_session
+        or not settings.get("shortener_enabled")
+        or not settings.get("fast_verify_pool", True)
+        or settings.get("shortener_mode") not in ("per_link", "verify")
+    ):
+        return len(VERIFY_POOL)
+
+    if not settings.get("shortener_domain") or not settings.get("shortener_api"):
+        return len(VERIFY_POOL)
+
+    if VERIFY_POOL_LOCK.locked():
+        return len(VERIFY_POOL)
+
+    async with VERIFY_POOL_LOCK:
+        needed = target_size - len(VERIFY_POOL)
+        if needed <= 0:
+            return len(VERIFY_POOL)
+
+        async def _make_one() -> Optional[Tuple[str, str]]:
+            tok = secrets.token_urlsafe(10).replace("-", "").replace("_", "")[:12]
+            raw = f"https://t.me/{runtime.bot_username}?start=verify_{tok}"
+            short, ok = await shorten_url(raw, force=True)
+            return (tok, short) if ok else None
+
+        results = await asyncio.gather(
+            *[_make_one() for _ in range(needed)], return_exceptions=True
+        )
+        for item in results:
+            if isinstance(item, tuple):
+                VERIFY_POOL.append(item)
+
+        if len(ACTIVE_VERIFY_TOKENS) > 2000:
+            cutoff = time.time() - 3600
+            stale = [k for k, v in ACTIVE_VERIFY_TOKENS.items() if v.get("ts", 0) < cutoff]
+            for k in stale:
+                ACTIVE_VERIFY_TOKENS.pop(k, None)
+
+        return len(VERIFY_POOL)
+
+
+async def pop_fast_verify_link() -> Tuple[str, str]:
+    settings = db.get_settings()
+    if settings.get("fast_verify_pool", True) and VERIFY_POOL:
+        tok, short_url = VERIFY_POOL.pop(0)
+        asyncio.create_task(refill_verify_pool())
+        return tok, short_url
+
+    tok = secrets.token_urlsafe(10).replace("-", "").replace("_", "")[:12]
+    raw = f"https://t.me/{runtime.bot_username}?start=verify_{tok}"
+    short_url, _ = await shorten_url(raw, force=True)
+    if settings.get("fast_verify_pool", True):
+        asyncio.create_task(refill_verify_pool())
+    return tok, short_url
 
 
 async def generate_bot_link(
@@ -453,25 +497,10 @@ async def create_batch_link(
     link_type: Optional[str] = None,
 ) -> Tuple[str, str, str, bool]:
     code = f"bat_{secrets.token_urlsafe(7).replace('-', '').replace('_', '')[:10]}"
-    resolved_type = link_type or ("batch_range" if is_range else "batch_list")
-    await db.save_link(code, resolved_type, msg_ids, creator_id)
+    ltype = link_type or ("batch_range" if is_range else "batch_list")
+    await db.save_link(code, ltype, msg_ids, creator_id)
     primary, raw, shortened = await generate_bot_link(code)
     return code, primary, raw, shortened
-
-
-def make_copy_button(label: str, text_to_copy: str) -> Optional[InlineKeyboardButton]:
-    try:
-        from pyrogram import types as pyro_types
-
-        params = inspect.signature(InlineKeyboardButton.__init__).parameters
-        if "copy_text" not in params:
-            return None
-        copy_cls = getattr(pyro_types, "CopyTextButton", None)
-        if copy_cls is not None:
-            return InlineKeyboardButton(label, copy_text=copy_cls(text=text_to_copy))
-        return InlineKeyboardButton(label, copy_text=text_to_copy)
-    except Exception:
-        return None
 
 
 async def send_link_card(
@@ -483,53 +512,68 @@ async def send_link_card(
     count: int = 1,
 ) -> None:
     count_txt = f" ({count} files)" if count > 1 else ""
-    lines = [f"✅ <b>{label} Link Ready{count_txt}!</b>", "━━━━━━━━━━━━━━━━━━━━"]
+    lines = [
+        f"✅ <b>{label} Link Ready{count_txt}!</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
     if shortened:
         lines.append(f"🔗 <b>Shortened Link (Tap to Copy):</b>\n<code>{primary_url}</code>")
         lines.append(f"📎 <b>Direct Link (Tap to Copy):</b>\n<code>{raw_url}</code>")
     else:
         lines.append(f"🔗 <b>Shareable Link (Tap to Copy):</b>\n<code>{primary_url}</code>")
 
-    action_row = [
-        InlineKeyboardButton("🚀 Open Link", url=primary_url),
-        InlineKeyboardButton("📤 Share", url=f"https://t.me/share/url?url={quote(primary_url)}"),
-    ]
-    copy_row = []
-    primary_copy = make_copy_button(
-        "📋 Copy Short Link" if shortened else "📋 Copy Link", primary_url
+    buttons = []
+    if CopyTextButton is not None:
+        if shortened:
+            buttons.append(
+                [
+                    InlineKeyboardButton(
+                        "📋 Copy Short Link", copy_text=CopyTextButton(text=primary_url)
+                    ),
+                    InlineKeyboardButton(
+                        "📋 Copy Direct Link", copy_text=CopyTextButton(text=raw_url)
+                    ),
+                ]
+            )
+        else:
+            buttons.append(
+                [
+                    InlineKeyboardButton(
+                        "📋 Copy Link", copy_text=CopyTextButton(text=primary_url)
+                    )
+                ]
+            )
+
+    buttons.append(
+        [
+            InlineKeyboardButton("🚀 Open Link", url=primary_url),
+            InlineKeyboardButton(
+                "📤 Share", url=f"https://t.me/share/url?url={quote(primary_url)}"
+            ),
+        ]
     )
-    if primary_copy:
-        copy_row.append(primary_copy)
-    if shortened:
-        raw_copy = make_copy_button("📋 Copy Direct Link", raw_url)
-        if raw_copy:
-            copy_row.append(raw_copy)
-
-    rows = ([copy_row] if copy_row else []) + [action_row]
-    text_body = "\n\n".join(lines)
-
-    try:
-        await msg.reply_text(
-            text_body, reply_markup=InlineKeyboardMarkup(rows), disable_web_page_preview=True
-        )
-    except Exception:
-        await msg.reply_text(
-            text_body, reply_markup=InlineKeyboardMarkup([action_row]), disable_web_page_preview=True
-        )
+    await msg.reply_text(
+        "\n\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(buttons),
+        disable_web_page_preview=True,
+    )
 
 
-async def check_force_sub(client: Client, user_id: int) -> List[Tuple[str, str, bool]]:
+async def check_force_sub(
+    client: Client, user_id: int
+) -> List[Tuple[str, str, bool]]:
     if is_admin(user_id):
         return []
 
-    channels = normalize_fsub_channels(db.get_settings().get("force_sub_channels", []))
+    channels = normalize_fsub_channels(
+        db.get_settings().get("force_sub_channels", [])
+    )
     if not channels:
         return []
 
-    async def _check_one(entry: Dict[str, Any]) -> Optional[Tuple[str, str, bool]]:
-        chat_id = entry["id"]
-        is_req = entry["request"]
-
+    async def _check_one(ch: Dict[str, Any]) -> Optional[Tuple[str, str, bool]]:
+        chat_id = int(ch["id"])
+        is_req = bool(ch.get("req", False))
         try:
             member = await client.get_chat_member(chat_id, user_id)
             if member.status in (
@@ -539,15 +583,13 @@ async def check_force_sub(client: Client, user_id: int) -> List[Tuple[str, str, 
             ):
                 return None
         except UserNotParticipant:
-            pass
+            if is_req and await db.has_join_request(chat_id, user_id):
+                return None
         except (ChatAdminRequired, ChannelPrivate, PeerIdInvalid, ChannelInvalid) as exc:
-            logger.warning("Force-Sub skipped for %s: %s", chat_id, exc)
+            logger.warning("FSub skipped for %s: %s", chat_id, exc)
             return None
         except Exception as exc:
-            logger.warning("Force-Sub error for %s: %s", chat_id, exc)
-            return None
-
-        if is_req and await db.has_join_request(chat_id, user_id):
+            logger.warning("FSub error for %s: %s", chat_id, exc)
             return None
 
         now = time.time()
@@ -556,11 +598,13 @@ async def check_force_sub(client: Client, user_id: int) -> List[Tuple[str, str, 
         try:
             chat = await client.get_chat(chat_id)
             title = chat.title or "Required Channel"
-            if cached and (now - cached[1]) < 600:
+            if cached and (now - cached[1]) < 300:
                 return title, cached[0], is_req
 
             if is_req:
-                inv = await client.create_chat_invite_link(chat_id, creates_join_request=True)
+                inv = await client.create_chat_invite_link(
+                    chat_id, creates_join_request=True
+                )
                 url = inv.invite_link
             elif chat.username:
                 url = f"https://t.me/{chat.username}"
@@ -572,10 +616,10 @@ async def check_force_sub(client: Client, user_id: int) -> List[Tuple[str, str, 
             INVITE_LINK_CACHE[cache_key] = (url, now)
             return title, url, is_req
         except Exception as exc:
-            logger.warning("Invite link error for %s: %s", chat_id, exc)
+            logger.warning("Could not create invite for %s: %s", chat_id, exc)
             return None
 
-    results = await asyncio.gather(*[_check_one(entry) for entry in channels])
+    results = await asyncio.gather(*[_check_one(c) for c in channels])
     return [r for r in results if r is not None]
 
 
@@ -592,15 +636,22 @@ async def schedule_auto_delete(
     try:
         await asyncio.sleep(delay)
         to_delete = list(sent_msg_ids)
+        if not show_after_msg and notice_msg_id:
+            to_delete.append(notice_msg_id)
 
-        # Silent mode (Default): delete both files AND the notice message with NO 'Files Deleted' msg/btn!
+        for i in range(0, len(to_delete), 100):
+            chunk = to_delete[i : i + 100]
+            try:
+                await client.delete_messages(chat_id, chunk)
+            except (MessageDeleteForbidden, MessageIdInvalid):
+                pass
+            except FloodWait as fw:
+                await asyncio.sleep(fw.value + 1)
+                await client.delete_messages(chat_id, chunk)
+
         if not show_after_msg:
-            if notice_msg_id:
-                to_delete.append(notice_msg_id)
-            await delete_message_ids(client, chat_id, to_delete)
             return
 
-        await delete_message_ids(client, chat_id, to_delete)
         retry_markup = InlineKeyboardMarkup(
             [
                 [
@@ -634,4 +685,4 @@ async def schedule_auto_delete(
             disable_web_page_preview=True,
         )
     except Exception as exc:
-        logger.debug("Auto-delete error: %s", exc)
+        logger.debug("Auto-delete task error: %s", exc)

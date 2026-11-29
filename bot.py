@@ -1,8 +1,5 @@
-"""
-UltraFileStoreBot v2.2 Pro — Main Entry Point
-Fast, clean, 100% customizable modular Telegram File Store Bot.
-Run with: python3 bot.py
-"""
+# UltraFileStoreBot v2.3 Pro — Main Entry Point
+# Run with: python3 bot.py
 
 import asyncio
 import logging
@@ -21,7 +18,7 @@ from pyrogram import Client, enums
 
 from config import Config
 from helper.database import db
-from helper.utils import runtime, send_log
+from helper.utils import refill_verify_pool, runtime, send_log
 from script import Script
 from web_server import start_web_server
 
@@ -44,7 +41,7 @@ async def main() -> None:
     )
 
     app = Client(
-        name="UltraFileStoreBotPro",
+        name="UltraFileStoreBot",
         api_id=Config.API_ID,
         api_hash=Config.API_HASH,
         bot_token=Config.BOT_TOKEN,
@@ -56,28 +53,21 @@ async def main() -> None:
     await app.start()
     me = await app.get_me()
     runtime.bot_username = me.username or ""
-    logger.info("🚀 UltraFileStoreBot v2.2 Pro Started as @%s (ID: %s)", runtime.bot_username, me.id)
+    logger.info("UltraFileStoreBot v2.3 Pro Started as @%s (ID: %s)", runtime.bot_username, me.id)
 
     try:
         db_chat = await app.get_chat(Config.DB_CHANNEL_ID)
-        logger.info("📦 DB Storage Channel Verified: %s (%s)", db_chat.title, db_chat.id)
+        logger.info("DB Storage Channel Verified: %s (%s)", db_chat.title, db_chat.id)
     except Exception as exc:
-        logger.warning(
-            "⚠️ Could not verify DB_CHANNEL_ID (%s): %s — Ensure Bot is Admin!",
-            Config.DB_CHANNEL_ID,
-            exc,
-        )
+        logger.warning("Could not verify DB_CHANNEL_ID (%s): %s", Config.DB_CHANNEL_ID, exc)
 
     runner = await start_web_server()
 
-    # Send simple 1-line "Bot Started Successfully!" message to Log Channel
-    startup_msg = Script.BOT_STARTED_LOG_TXT
-    sent_to_log = await send_log(app, startup_msg)
-    if not sent_to_log:
-        try:
-            await app.send_message(Config.OWNER_ID, startup_msg, disable_web_page_preview=True)
-        except Exception as exc:
-            logger.debug("Owner startup notify skipped: %s", exc)
+    # Pre-warm Turbo Verify Link Pool in background for instant 0ms verify pages
+    asyncio.create_task(refill_verify_pool())
+
+    # Send simple 1-line startup alert to Log Channel
+    await send_log(app, Script.BOT_STARTED_LOG_TXT)
 
     stop_event = asyncio.Event()
     try:
@@ -85,7 +75,7 @@ async def main() -> None:
     except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
         pass
     finally:
-        logger.info("🛑 Shutting down bot cleanly...")
+        logger.info("Shutting down cleanly...")
         await runner.cleanup()
         if runtime.http_session:
             await runtime.http_session.close()

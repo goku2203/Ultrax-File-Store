@@ -1,1 +1,1 @@
-# Modular Pyrogram plugins package
+# Plugins package for UltraFileStoreBot v2.3 Pro

@@ -1,1 +1,1 @@
-# Core database & utility helpers
+# Helper package for UltraFileStoreBot v2.3 Pro

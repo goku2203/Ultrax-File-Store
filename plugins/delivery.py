@@ -1,15 +1,7 @@
-"""
-Ultra-Fast File & Batch Delivery Engine.
-Supports:
-  • 3-Mode Shortener: DIRECT | PER-LINK VERIFY (auto-deletes old verify) | UNLIMITED PASS VERIFY
-  • Private Channel Range Batches (any channel where bot is Admin!)
-  • Custom Force-Sub Image + Auto-Delete after Join
-  • Silent Auto-Delete Files (no 'Files Deleted!' message/button by default)
-"""
+# Ultra-Fast File & Batch Delivery Engine (v2.3 Turbo)
 
 import asyncio
 import logging
-import secrets
 import time
 from typing import Any, Dict, List
 
@@ -20,6 +12,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from config import Config, DEFAULT_SETTINGS
 from helper.database import db
 from helper.utils import (
+    ACTIVE_VERIFY_TOKENS,
     FSUB_PROMPT_MSGS,
     VERIFY_PROMPT_MSGS,
     VERIFY_SUCCESS_MSGS,
@@ -29,10 +22,10 @@ from helper.utils import (
     decode_b64,
     format_duration,
     is_admin,
+    pop_fast_verify_link,
     reply_temp,
     runtime,
     schedule_auto_delete,
-    shorten_url,
 )
 from script import Script
 
@@ -47,17 +40,31 @@ async def deliver_payload(
 ) -> None:
     user = msg.from_user
     settings = db.get_settings()
+    admin_user = is_admin(user.id)
 
-    # 0) Ban Check
-    if not is_admin(user.id) and await db.is_banned(user.id):
-        await reply_temp(client, msg, "🚫 <b>You are banned from using this bot.</b>", delay=10)
+    # 0) Maintenance Mode Check
+    if not admin_user and settings.get("maintenance_mode", False):
+        await reply_temp(
+            client,
+            msg,
+            settings.get("maintenance_msg", DEFAULT_SETTINGS["maintenance_msg"]),
+            delay=12,
+        )
         return
 
-    # Clean up any previous Force-Sub prompt when user retries
-    if settings.get("fsub_auto_delete", True):
-        await clear_tracked_prompts(client, FSUB_PROMPT_MSGS, user.id)
+    # Single DB fetch for Ban + VIP Pro + Verify Expiry
+    user_doc: Dict[str, Any] = {}
+    if not admin_user:
+        user_doc = await db.get_user(user.id)
+        if bool(user_doc.get("is_banned", False)):
+            await reply_temp(client, msg, "🚫 <b>You are banned from using this bot.</b>", delay=10)
+            return
 
-    is_pro = is_admin(user.id) or await db.is_pro_user(user.id)
+    # Non-blocking cleanup of previous Force-Sub prompt
+    if settings.get("fsub_auto_delete", True) and user.id in FSUB_PROMPT_MSGS:
+        asyncio.create_task(clear_tracked_prompts(client, FSUB_PROMPT_MSGS, user.id))
+
+    is_pro = admin_user or (float(user_doc.get("pro_until", 0)) > time.time())
 
     # 1) Force-Subscribe Check (with Custom Force-Sub Image + Auto-Delete tracking)
     skip_fsub = is_pro and bool(settings.get("pro_bypass_fsub", False))
@@ -100,33 +107,40 @@ async def deliver_payload(
                 )
 
             if settings.get("fsub_auto_delete", True):
-                FSUB_PROMPT_MSGS.setdefault(user.id, []).append((sent_fsub.chat.id, sent_fsub.id))
+                FSUB_PROMPT_MSGS.setdefault(user.id, []).append(
+                    (sent_fsub.chat.id, sent_fsub.id)
+                )
             return
 
-    # 2) Shortener Verification Gate (PER-LINK mode OR UNLIMITED PASS mode)
+    # 2) Turbo Verification Gate (0ms via Pre-Warmed Pool in Per-Link & Unlimited Modes)
     short_mode = settings.get("shortener_mode", "direct")
     if settings.get("shortener_enabled") and not is_pro and not verified_once:
         needs_verify = False
         if short_mode == "per_link":
             needs_verify = True
         elif short_mode == "verify":
-            user_doc = await db.get_user(user.id)
             if float(user_doc.get("verified_until", 0)) < time.time():
                 needs_verify = True
 
         if needs_verify:
-            # Auto-delete any previous verify prompt & previous verify success message!
-            await clear_tracked_prompts(client, VERIFY_PROMPT_MSGS, user.id)
-            await clear_tracked_prompts(client, VERIFY_SUCCESS_MSGS, user.id)
+            if user.id in VERIFY_PROMPT_MSGS:
+                asyncio.create_task(clear_tracked_prompts(client, VERIFY_PROMPT_MSGS, user.id))
+            if user.id in VERIFY_SUCCESS_MSGS:
+                asyncio.create_task(clear_tracked_prompts(client, VERIFY_SUCCESS_MSGS, user.id))
 
-            token = secrets.token_urlsafe(10).replace("-", "").replace("_", "")[:12]
-            await db.set_verify_token(user.id, token, payload)
-            verify_raw = f"https://t.me/{runtime.bot_username}?start=verify_{token}"
-            verify_short, _ = await shorten_url(verify_raw, force=True)
+            token, verify_short = await pop_fast_verify_link()
+            ACTIVE_VERIFY_TOKENS[token] = {
+                "user_id": user.id,
+                "payload": payload,
+                "ts": time.time(),
+            }
+            asyncio.create_task(db.set_verify_token(user.id, token, payload))
 
             kb = [[InlineKeyboardButton("🔓 Verify & Unlock Files", url=verify_short)]]
             if settings.get("tutorial_url"):
-                kb.append([InlineKeyboardButton("📺 How to Verify", url=settings["tutorial_url"])])
+                kb.append(
+                    [InlineKeyboardButton("📺 How to Verify", url=settings["tutorial_url"])]
+                )
 
             if short_mode == "per_link":
                 ver_text = Script.VERIFY_PER_LINK_REQ_TXT
@@ -139,19 +153,22 @@ async def deliver_payload(
                 reply_markup=InlineKeyboardMarkup(kb),
                 disable_web_page_preview=True,
             )
-            VERIFY_PROMPT_MSGS.setdefault(user.id, []).append((sent_ver.chat.id, sent_ver.id))
+            VERIFY_PROMPT_MSGS.setdefault(user.id, []).append(
+                (sent_ver.chat.id, sent_ver.id)
+            )
             return
 
-    # 3) Resolve Source Channel & Message IDs (Supports DB Channel + ANY Private Channel!)
-    source_chat_id: int = Config.DB_CHANNEL_ID
+    # 3) Resolve Source Chat & Message IDs
+    source_chat_id = Config.DB_CHANNEL_ID
     msg_ids: List[int] = []
     link_doc = await db.get_link(payload)
 
     if link_doc:
-        ltype = link_doc["link_type"]
-        raw_ids = list(link_doc["msg_ids"])
+        ltype = link_doc.get("link_type", "")
+        raw_ids = link_doc.get("msg_ids", [])
         if ltype == "batch_channel_range" and len(raw_ids) == 3:
-            source_chat_id, s_id, e_id = int(raw_ids[0]), int(raw_ids[1]), int(raw_ids[2])
+            source_chat_id = int(raw_ids[0])
+            s_id, e_id = int(raw_ids[1]), int(raw_ids[2])
             if s_id > e_id:
                 s_id, e_id = e_id, s_id
             msg_ids = list(range(s_id, e_id + 1))
@@ -161,29 +178,29 @@ async def deliver_payload(
                 s_id, e_id = e_id, s_id
             msg_ids = list(range(s_id, e_id + 1))
         else:
-            msg_ids = [int(x) for x in raw_ids]
+            msg_ids = [int(i) for i in raw_ids]
         asyncio.create_task(db.increment_download(payload))
     elif payload.startswith("get_"):
         try:
             msg_ids = [int(decode_b64(payload[4:]))]
         except Exception:
-            await reply_temp(client, msg, "❌ <b>Invalid or expired link!</b>", delay=10)
+            await reply_temp(client, msg, "❌ <b>Invalid or expired link!</b>", delay=8)
             return
     else:
-        await reply_temp(client, msg, "❌ <b>File not found or link expired!</b>", delay=10)
+        await reply_temp(client, msg, "❌ <b>File not found or link expired!</b>", delay=8)
         return
 
     if not msg_ids:
-        await reply_temp(client, msg, "❌ <b>No files found in this link!</b>", delay=10)
+        await reply_temp(client, msg, "❌ <b>No files found in this link!</b>", delay=8)
         return
 
-    # 4) Fetch & Send Rapidly (200-item chunks)
+    # 4) Fetch & Send Files Rapidly
     status_msg = None
     if len(msg_ids) > 3:
         status_msg = await msg.reply_text(f"⚡ <b>Fetching {len(msg_ids)} files...</b>")
 
     protect = bool(settings.get("protect_content", False))
-    use_cap = bool(settings.get("use_custom_caption", False))
+    use_custom_cap = bool(settings.get("use_custom_caption", False))
     sent_ids: List[int] = []
 
     fetched_msgs: List[Message] = []
@@ -197,34 +214,35 @@ async def deliver_payload(
                 if m and not m.empty:
                     fetched_msgs.append(m)
         except Exception as exc:
-            logger.error("Channel fetch error (%s): %s", source_chat_id, exc)
+            logger.error("Error fetching from %s: %s", source_chat_id, exc)
 
     if not fetched_msgs:
         if status_msg:
-            try:
-                await status_msg.delete()
-            except Exception:
-                pass
-        await reply_temp(client, msg, "❌ <b>Files were deleted or channel access lost!</b>", delay=10)
+            await status_msg.delete()
+        await reply_temp(
+            client, msg, "❌ <b>Files were deleted or channel unavailable!</b>", delay=8
+        )
         return
 
-    for idx, src in enumerate(fetched_msgs, start=1):
-        caption = build_caption(src, settings) if use_cap else None
+    for idx, src_msg in enumerate(fetched_msgs, start=1):
+        caption = build_caption(src_msg, settings) if use_custom_cap else None
         while True:
             try:
-                kwargs: Dict[str, Any] = {"chat_id": msg.chat.id, "protect_content": protect}
-                if use_cap and caption is not None and not src.text:
+                kwargs: Dict[str, Any] = {
+                    "chat_id": msg.chat.id,
+                    "protect_content": protect,
+                }
+                if use_custom_cap and caption is not None and not src_msg.text:
                     kwargs["caption"] = caption
                     kwargs["parse_mode"] = enums.ParseMode.HTML
-                sent = await src.copy(**kwargs)
+                sent = await src_msg.copy(**kwargs)
                 sent_ids.append(sent.id)
                 break
             except FloodWait as fw:
                 await asyncio.sleep(fw.value + 1)
             except Exception as exc:
-                logger.warning("Send failed for %s: %s", src.id, exc)
+                logger.warning("Failed sending msg %s: %s", src_msg.id, exc)
                 break
-
         if idx % 18 == 0:
             await asyncio.sleep(0.8)
 
@@ -235,21 +253,21 @@ async def deliver_payload(
             pass
 
     if not sent_ids:
-        await reply_temp(client, msg, "❌ <b>Could not deliver files. Contact admin.</b>", delay=10)
+        await reply_temp(client, msg, "❌ <b>Could not deliver files.</b>", delay=8)
         return
 
-    # 5) Auto-Delete Scheduler (Silent by default — NO 'Files Deleted' msg/button!)
+    # 5) Auto-Delete Control (Silent by default unless after_delete_enabled is ON)
     if settings.get("auto_delete"):
         delay = max(10, int(settings.get("auto_delete_time", 600)))
         warn_tpl = settings.get("auto_delete_msg", DEFAULT_SETTINGS["auto_delete_msg"])
         after_txt = settings.get("after_delete_msg", DEFAULT_SETTINGS["after_delete_msg"])
-        show_after = bool(settings.get("after_delete_msg_enabled", False))
+        show_after = bool(settings.get("after_delete_enabled", False))
         try:
-            warn_txt = warn_tpl.format(time=format_duration(delay))
+            warn_text = warn_tpl.format(time=format_duration(delay))
         except Exception:
-            warn_txt = warn_tpl
+            warn_text = warn_tpl
 
-        notice = await msg.reply_text(warn_txt, disable_web_page_preview=True)
+        notice = await msg.reply_text(warn_text, disable_web_page_preview=True)
         asyncio.create_task(
             schedule_auto_delete(
                 client=client,

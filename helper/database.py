@@ -1,7 +1,4 @@
-"""
-Hybrid Async Database Layer (MongoDB + Automatic SQLite Fallback + RAM Cache).
-Supports: Settings, Users, Pro/Premium Plans, User Bans, Join-Request FSub & File Links.
-"""
+# Hybrid Async Database Engine: MongoDB (Motor) + Automatic SQLite Fallback + RAM Cache
 
 import asyncio
 import json
@@ -44,7 +41,7 @@ class Database:
                 await self.mongo_db.join_requests.create_index(
                     [("chat_id", 1), ("user_id", 1)], unique=True
                 )
-                logger.info("✅ Connected to MongoDB (%s)", Config.DB_NAME)
+                logger.info("Connected to MongoDB (%s)", Config.DB_NAME)
             except Exception as exc:
                 logger.error("MongoDB failed (%s). Falling back to SQLite.", exc)
                 self.use_mongo = False
@@ -54,17 +51,24 @@ class Database:
                 Config.SQLITE_PATH, check_same_thread=False
             )
             self.sqlite_conn.row_factory = sqlite3.Row
-            await self._init_sqlite()
-            logger.info("✅ Connected to Local SQLite (%s)", Config.SQLITE_PATH)
+            await self._init_sqlite_tables()
+            logger.info("Connected to Local SQLite (%s)", Config.SQLITE_PATH)
 
         await self.load_settings()
 
-    async def _init_sqlite(self) -> None:
+    async def _init_sqlite_tables(self) -> None:
         def _create():
             cur = self.sqlite_conn.cursor()
-            cur.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             cur.execute(
-                """
+                '''
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                '''
+            )
+            cur.execute(
+                '''
                 CREATE TABLE IF NOT EXISTS users (
                     user_id INTEGER PRIMARY KEY,
                     joined_at REAL NOT NULL,
@@ -74,19 +78,10 @@ class Database:
                     pro_until REAL DEFAULT 0,
                     is_banned INTEGER DEFAULT 0
                 )
-                """
+                '''
             )
-            for col_sql in (
-                "ALTER TABLE users ADD COLUMN pro_until REAL DEFAULT 0",
-                "ALTER TABLE users ADD COLUMN is_banned INTEGER DEFAULT 0",
-            ):
-                try:
-                    cur.execute(col_sql)
-                except sqlite3.OperationalError:
-                    pass
-
             cur.execute(
-                """
+                '''
                 CREATE TABLE IF NOT EXISTS links (
                     code TEXT PRIMARY KEY,
                     link_type TEXT NOT NULL,
@@ -95,17 +90,17 @@ class Database:
                     created_at REAL NOT NULL,
                     downloads INTEGER DEFAULT 0
                 )
-                """
+                '''
             )
             cur.execute(
-                """
+                '''
                 CREATE TABLE IF NOT EXISTS join_requests (
                     chat_id INTEGER NOT NULL,
                     user_id INTEGER NOT NULL,
-                    requested_at REAL NOT NULL,
+                    ts REAL NOT NULL,
                     PRIMARY KEY (chat_id, user_id)
                 )
-                """
+                '''
             )
             self.sqlite_conn.commit()
 
@@ -124,14 +119,11 @@ class Database:
             def _fetch():
                 cur = self.sqlite_conn.cursor()
                 cur.execute("SELECT key, value FROM settings")
-                return {r["key"]: json.loads(r["value"]) for r in cur.fetchall()}
+                return {row["key"]: json.loads(row["value"]) for row in cur.fetchall()}
 
             async with self._sqlite_lock:
-                merged.update(await asyncio.to_thread(_fetch))
-
-        # Preserve env LOG_CHANNEL_ID if DB value wasn't set
-        if not merged.get("log_channel_id") and Config.LOG_CHANNEL_ID:
-            merged["log_channel_id"] = Config.LOG_CHANNEL_ID
+                stored = await asyncio.to_thread(_fetch)
+            merged.update(stored)
 
         self._settings_cache = merged
         return merged
@@ -157,9 +149,8 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upsert)
 
-    # ---------------- USERS, PRO & BANS ----------------
+    # ---------------- USERS ----------------
     async def add_user(self, user_id: int) -> bool:
-        """Adds user if not exists. Returns True if newly inserted (for Log Channel)."""
         now = time.time()
         if self.use_mongo:
             res = await self.mongo_db.users.update_one(
@@ -178,31 +169,36 @@ class Database:
                 upsert=True,
             )
             return res.upserted_id is not None
+        else:
+            def _insert():
+                cur = self.sqlite_conn.cursor()
+                cur.execute(
+                    "INSERT OR IGNORE INTO users (user_id, joined_at) VALUES (?, ?)",
+                    (user_id, now),
+                )
+                self.sqlite_conn.commit()
+                return cur.rowcount > 0
 
-        def _ins() -> bool:
-            cur = self.sqlite_conn.cursor()
-            cur.execute("INSERT OR IGNORE INTO users (user_id, joined_at) VALUES (?, ?)", (user_id, now))
-            inserted = cur.rowcount > 0
-            self.sqlite_conn.commit()
-            return inserted
-
-        async with self._sqlite_lock:
-            return await asyncio.to_thread(_ins)
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_insert)
 
     async def get_user(self, user_id: int) -> Dict[str, Any]:
         if self.use_mongo:
-            return (await self.mongo_db.users.find_one({"user_id": user_id})) or {}
+            doc = await self.mongo_db.users.find_one({"user_id": user_id})
+            return doc or {}
+        else:
+            def _fetch():
+                cur = self.sqlite_conn.cursor()
+                cur.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
+                row = cur.fetchone()
+                return dict(row) if row else {}
 
-        def _fetch():
-            cur = self.sqlite_conn.cursor()
-            cur.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
-            row = cur.fetchone()
-            return dict(row) if row else {}
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_fetch)
 
-        async with self._sqlite_lock:
-            return await asyncio.to_thread(_fetch)
-
-    async def set_verify_token(self, user_id: int, token: str, pending_payload: str) -> None:
+    async def set_verify_token(
+        self, user_id: int, token: str, pending_payload: str
+    ) -> None:
         await self.add_user(user_id)
         if self.use_mongo:
             await self.mongo_db.users.update_one(
@@ -221,27 +217,7 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upd)
 
-    async def mark_verified(self, user_id: int, expire_seconds: int) -> None:
-        until = time.time() + expire_seconds
-        if self.use_mongo:
-            await self.mongo_db.users.update_one(
-                {"user_id": user_id},
-                {"$set": {"verified_until": until, "verify_token": "", "pending_payload": ""}},
-            )
-        else:
-            def _upd():
-                cur = self.sqlite_conn.cursor()
-                cur.execute(
-                    "UPDATE users SET verified_until = ?, verify_token = '', pending_payload = '' WHERE user_id = ?",
-                    (until, user_id),
-                )
-                self.sqlite_conn.commit()
-
-            async with self._sqlite_lock:
-                await asyncio.to_thread(_upd)
-
     async def consume_verify_token(self, user_id: int) -> None:
-        """Consumes a single-use per-link verify token without setting an unlimited pass."""
         if self.use_mongo:
             await self.mongo_db.users.update_one(
                 {"user_id": user_id},
@@ -259,9 +235,35 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upd)
 
-    async def set_pro_user(self, user_id: int, duration_seconds: int) -> float:
+    async def mark_verified(self, user_id: int, expire_seconds: int) -> None:
+        until = time.time() + expire_seconds
+        if self.use_mongo:
+            await self.mongo_db.users.update_one(
+                {"user_id": user_id},
+                {
+                    "$set": {
+                        "verified_until": until,
+                        "verify_token": "",
+                        "pending_payload": "",
+                    }
+                },
+            )
+        else:
+            def _upd():
+                cur = self.sqlite_conn.cursor()
+                cur.execute(
+                    "UPDATE users SET verified_until = ?, verify_token = '', pending_payload = '' WHERE user_id = ?",
+                    (until, user_id),
+                )
+                self.sqlite_conn.commit()
+
+            async with self._sqlite_lock:
+                await asyncio.to_thread(_upd)
+
+    # ---------------- PRO / VIP USERS ----------------
+    async def set_pro(self, user_id: int, duration_seconds: int) -> float:
         await self.add_user(user_id)
-        until = time.time() + duration_seconds if duration_seconds > 0 else 0.0
+        until = time.time() + duration_seconds
         if self.use_mongo:
             await self.mongo_db.users.update_one(
                 {"user_id": user_id}, {"$set": {"pro_until": until}}
@@ -269,31 +271,47 @@ class Database:
         else:
             def _upd():
                 cur = self.sqlite_conn.cursor()
-                cur.execute("UPDATE users SET pro_until = ? WHERE user_id = ?", (until, user_id))
+                cur.execute(
+                    "UPDATE users SET pro_until = ? WHERE user_id = ?",
+                    (until, user_id),
+                )
                 self.sqlite_conn.commit()
 
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upd)
         return until
 
-    async def is_pro_user(self, user_id: int) -> bool:
-        doc = await self.get_user(user_id)
-        return float(doc.get("pro_until", 0)) > time.time()
+    async def remove_pro(self, user_id: int) -> None:
+        if self.use_mongo:
+            await self.mongo_db.users.update_one(
+                {"user_id": user_id}, {"$set": {"pro_until": 0.0}}
+            )
+        else:
+            def _upd():
+                cur = self.sqlite_conn.cursor()
+                cur.execute(
+                    "UPDATE users SET pro_until = 0 WHERE user_id = ?", (user_id,)
+                )
+                self.sqlite_conn.commit()
+
+            async with self._sqlite_lock:
+                await asyncio.to_thread(_upd)
 
     async def get_pro_users(self) -> List[Dict[str, Any]]:
         now = time.time()
         if self.use_mongo:
-            cursor = self.mongo_db.users.find({"pro_until": {"$gt": now}}, {"user_id": 1, "pro_until": 1})
+            cursor = self.mongo_db.users.find({"pro_until": {"$gt": now}})
             return [doc async for doc in cursor]
+        else:
+            def _fetch():
+                cur = self.sqlite_conn.cursor()
+                cur.execute("SELECT user_id, pro_until FROM users WHERE pro_until > ?", (now,))
+                return [dict(r) for r in cur.fetchall()]
 
-        def _fetch():
-            cur = self.sqlite_conn.cursor()
-            cur.execute("SELECT user_id, pro_until FROM users WHERE pro_until > ?", (now,))
-            return [dict(r) for r in cur.fetchall()]
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_fetch)
 
-        async with self._sqlite_lock:
-            return await asyncio.to_thread(_fetch)
-
+    # ---------------- BAN SYSTEM ----------------
     async def set_ban(self, user_id: int, banned: bool) -> None:
         await self.add_user(user_id)
         if self.use_mongo:
@@ -312,34 +330,31 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upd)
 
-    async def is_banned(self, user_id: int) -> bool:
-        doc = await self.get_user(user_id)
-        return bool(doc.get("is_banned", False))
-
     async def get_banned_users(self) -> List[int]:
         if self.use_mongo:
             cursor = self.mongo_db.users.find({"is_banned": True}, {"user_id": 1})
             return [doc["user_id"] async for doc in cursor]
+        else:
+            def _fetch():
+                cur = self.sqlite_conn.cursor()
+                cur.execute("SELECT user_id FROM users WHERE is_banned = 1")
+                return [r["user_id"] for r in cur.fetchall()]
 
-        def _fetch():
-            cur = self.sqlite_conn.cursor()
-            cur.execute("SELECT user_id FROM users WHERE is_banned = 1")
-            return [r["user_id"] for r in cur.fetchall()]
-
-        async with self._sqlite_lock:
-            return await asyncio.to_thread(_fetch)
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_fetch)
 
     async def get_all_user_ids(self) -> List[int]:
         if self.use_mongo:
-            return [doc["user_id"] async for doc in self.mongo_db.users.find({}, {"user_id": 1})]
+            cursor = self.mongo_db.users.find({}, {"user_id": 1})
+            return [doc["user_id"] async for doc in cursor]
+        else:
+            def _fetch():
+                cur = self.sqlite_conn.cursor()
+                cur.execute("SELECT user_id FROM users")
+                return [row["user_id"] for row in cur.fetchall()]
 
-        def _fetch():
-            cur = self.sqlite_conn.cursor()
-            cur.execute("SELECT user_id FROM users")
-            return [r["user_id"] for r in cur.fetchall()]
-
-        async with self._sqlite_lock:
-            return await asyncio.to_thread(_fetch)
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_fetch)
 
     async def remove_user(self, user_id: int) -> None:
         if self.use_mongo:
@@ -353,20 +368,20 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_del)
 
-    # ---------------- JOIN REQUEST FORCE-SUB ----------------
+    # ---------------- JOIN REQUESTS ----------------
     async def add_join_request(self, chat_id: int, user_id: int) -> None:
         now = time.time()
         if self.use_mongo:
             await self.mongo_db.join_requests.update_one(
                 {"chat_id": chat_id, "user_id": user_id},
-                {"$set": {"chat_id": chat_id, "user_id": user_id, "requested_at": now}},
+                {"$set": {"ts": now}},
                 upsert=True,
             )
         else:
             def _ins():
                 cur = self.sqlite_conn.cursor()
                 cur.execute(
-                    "INSERT OR REPLACE INTO join_requests (chat_id, user_id, requested_at) VALUES (?, ?, ?)",
+                    "INSERT OR REPLACE INTO join_requests (chat_id, user_id, ts) VALUES (?, ?, ?)",
                     (chat_id, user_id, now),
                 )
                 self.sqlite_conn.commit()
@@ -374,39 +389,28 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_ins)
 
-    async def remove_join_request(self, chat_id: int, user_id: int) -> None:
-        if self.use_mongo:
-            await self.mongo_db.join_requests.delete_one({"chat_id": chat_id, "user_id": user_id})
-        else:
-            def _del():
-                cur = self.sqlite_conn.cursor()
-                cur.execute(
-                    "DELETE FROM join_requests WHERE chat_id = ? AND user_id = ?",
-                    (chat_id, user_id),
-                )
-                self.sqlite_conn.commit()
-
-            async with self._sqlite_lock:
-                await asyncio.to_thread(_del)
-
     async def has_join_request(self, chat_id: int, user_id: int) -> bool:
         if self.use_mongo:
-            doc = await self.mongo_db.join_requests.find_one({"chat_id": chat_id, "user_id": user_id})
-            return doc is not None
-
-        def _chk():
-            cur = self.sqlite_conn.cursor()
-            cur.execute(
-                "SELECT 1 FROM join_requests WHERE chat_id = ? AND user_id = ?",
-                (chat_id, user_id),
+            doc = await self.mongo_db.join_requests.find_one(
+                {"chat_id": chat_id, "user_id": user_id}
             )
-            return cur.fetchone() is not None
+            return doc is not None
+        else:
+            def _chk():
+                cur = self.sqlite_conn.cursor()
+                cur.execute(
+                    "SELECT 1 FROM join_requests WHERE chat_id = ? AND user_id = ?",
+                    (chat_id, user_id),
+                )
+                return cur.fetchone() is not None
 
-        async with self._sqlite_lock:
-            return await asyncio.to_thread(_chk)
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_chk)
 
-    # ---------------- LINKS ----------------
-    async def save_link(self, code: str, link_type: str, msg_ids: List[int], created_by: int) -> None:
+    # ---------------- LINKS & BATCHES ----------------
+    async def save_link(
+        self, code: str, link_type: str, msg_ids: List[int], created_by: int
+    ) -> None:
         now = time.time()
         if self.use_mongo:
             await self.mongo_db.links.update_one(
@@ -427,11 +431,11 @@ class Database:
             def _ins():
                 cur = self.sqlite_conn.cursor()
                 cur.execute(
-                    """
+                    '''
                     INSERT OR REPLACE INTO links
                     (code, link_type, msg_ids, created_by, created_at, downloads)
                     VALUES (?, ?, ?, ?, ?, COALESCE((SELECT downloads FROM links WHERE code = ?), 0))
-                    """,
+                    ''',
                     (code, link_type, json.dumps(msg_ids), created_by, now, code),
                 )
                 self.sqlite_conn.commit()
@@ -442,27 +446,31 @@ class Database:
     async def get_link(self, code: str) -> Optional[Dict[str, Any]]:
         if self.use_mongo:
             return await self.mongo_db.links.find_one({"code": code})
+        else:
+            def _fetch():
+                cur = self.sqlite_conn.cursor()
+                cur.execute("SELECT * FROM links WHERE code = ?", (code,))
+                row = cur.fetchone()
+                if not row:
+                    return None
+                d = dict(row)
+                d["msg_ids"] = json.loads(d["msg_ids"])
+                return d
 
-        def _fetch():
-            cur = self.sqlite_conn.cursor()
-            cur.execute("SELECT * FROM links WHERE code = ?", (code,))
-            row = cur.fetchone()
-            if not row:
-                return None
-            d = dict(row)
-            d["msg_ids"] = json.loads(d["msg_ids"])
-            return d
-
-        async with self._sqlite_lock:
-            return await asyncio.to_thread(_fetch)
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_fetch)
 
     async def increment_download(self, code: str) -> None:
         if self.use_mongo:
-            await self.mongo_db.links.update_one({"code": code}, {"$inc": {"downloads": 1}})
+            await self.mongo_db.links.update_one(
+                {"code": code}, {"$inc": {"downloads": 1}}
+            )
         else:
             def _inc():
                 cur = self.sqlite_conn.cursor()
-                cur.execute("UPDATE links SET downloads = downloads + 1 WHERE code = ?", (code,))
+                cur.execute(
+                    "UPDATE links SET downloads = downloads + 1 WHERE code = ?", (code,)
+                )
                 self.sqlite_conn.commit()
 
             async with self._sqlite_lock:
@@ -475,37 +483,37 @@ class Database:
             pro = await self.mongo_db.users.count_documents({"pro_until": {"$gt": now}})
             banned = await self.mongo_db.users.count_documents({"is_banned": True})
             links = await self.mongo_db.links.count_documents({})
-            agg = await self.mongo_db.links.aggregate(
-                [{"$group": {"_id": None, "total": {"$sum": "$downloads"}}}]
-            ).to_list(length=1)
+            pipeline = [{"$group": {"_id": None, "total": {"$sum": "$downloads"}}}]
+            agg = await self.mongo_db.links.aggregate(pipeline).to_list(length=1)
+            downloads = agg[0]["total"] if agg else 0
             return {
                 "users": users,
                 "pro": pro,
                 "banned": banned,
                 "links": links,
-                "downloads": agg[0]["total"] if agg else 0,
+                "downloads": downloads,
             }
+        else:
+            def _stats():
+                cur = self.sqlite_conn.cursor()
+                cur.execute("SELECT COUNT(*) FROM users")
+                users = cur.fetchone()[0]
+                cur.execute("SELECT COUNT(*) FROM users WHERE pro_until > ?", (now,))
+                pro = cur.fetchone()[0]
+                cur.execute("SELECT COUNT(*) FROM users WHERE is_banned = 1")
+                banned = cur.fetchone()[0]
+                cur.execute("SELECT COUNT(*), COALESCE(SUM(downloads), 0) FROM links")
+                row = cur.fetchone()
+                return {
+                    "users": users,
+                    "pro": pro,
+                    "banned": banned,
+                    "links": row[0],
+                    "downloads": row[1],
+                }
 
-        def _stats():
-            cur = self.sqlite_conn.cursor()
-            cur.execute("SELECT COUNT(*) FROM users")
-            users = cur.fetchone()[0]
-            cur.execute("SELECT COUNT(*) FROM users WHERE pro_until > ?", (now,))
-            pro = cur.fetchone()[0]
-            cur.execute("SELECT COUNT(*) FROM users WHERE is_banned = 1")
-            banned = cur.fetchone()[0]
-            cur.execute("SELECT COUNT(*), COALESCE(SUM(downloads), 0) FROM links")
-            row = cur.fetchone()
-            return {
-                "users": users,
-                "pro": pro,
-                "banned": banned,
-                "links": row[0],
-                "downloads": row[1],
-            }
-
-        async with self._sqlite_lock:
-            return await asyncio.to_thread(_stats)
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_stats)
 
 
 db = Database()

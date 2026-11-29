@@ -1,9 +1,8 @@
-"""
-Fast Batch Creator (/batch):
-  1. Channel Range Batch (Works with DB Channel AND ANY Private/Public Channel where Bot is Admin!)
-  2. Interactive Multi-File Upload Batch (Accepts files, forwards & private channel post links!)
-"""
+# Fast Batch Creator (/batch):
+# 1. Channel Range Batch (DB Channel OR ANY Private/Public Channel where Bot is Admin)
+# 2. Clean Multi-File Upload Batch (auto-deletes uploaded files & updates same button in-place!)
 
+import asyncio
 import re
 from typing import Optional, Tuple
 
@@ -23,8 +22,11 @@ from helper.utils import (
     create_batch_link,
     delete_message_ids,
     is_admin,
+    refill_verify_pool,
     reply_temp,
+    safe_delete_msg,
     safe_edit,
+    safe_edit_message,
     send_link_card,
     store_message_in_db_channel,
 )
@@ -38,7 +40,7 @@ def build_batch_menu() -> Tuple[str, InlineKeyboardMarkup]:
         "1️⃣ <b>Channel Range Batch (Fastest):</b>\n"
         "   Forward the <b>First</b> &amp; <b>Last</b> post (or send links) from your <b>DB Channel OR ANY Private Channel</b> where I am Admin!\n\n"
         "2️⃣ <b>Multi-File Upload Batch:</b>\n"
-        "   Send files, forwards, or private channel links right here &amp; click <b>Finish</b>."
+        "   Send files, forwards, or private channel links — auto-saved &amp; auto-cleaned live!"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -53,16 +55,36 @@ def build_batch_menu() -> Tuple[str, InlineKeyboardMarkup]:
     return text, kb
 
 
+def build_upload_panel(count: int) -> Tuple[str, InlineKeyboardMarkup]:
+    if count > 0:
+        text = (
+            "📤 <b>Multi-File Batch Upload Active!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"📥 <b>Files Saved:</b> <code>{count}</code>\n\n"
+            "<i>Keep sending/forwarding files (auto-deleted from chat) or tap Finish below!</i>"
+        )
+        finish_lbl = f"✅ Finish Batch ({count} file{'s' if count != 1 else ''})"
+    else:
+        text = (
+            "📤 <b>Multi-File Batch Upload Active!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Send files, forwards, or private channel links (<code>t.me/c/...</code>).\n"
+            "<i>Each file is auto-deleted after saving and the Finish counter updates right here!</i>"
+        )
+        finish_lbl = "✅ Finish & Generate Link"
+
+    kb = InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton(finish_lbl, callback_data="bat:finish")],
+            [InlineKeyboardButton("❌ Cancel", callback_data="util:close")],
+        ]
+    )
+    return text, kb
+
+
 async def extract_channel_and_msg_id(
     client: Client, msg: Message
 ) -> Tuple[Optional[int], Optional[int]]:
-    """
-    Extracts (chat_id, message_id) from:
-      • Forwarded post from DB Channel OR ANY Private/Public Channel
-      • Private channel link: https://t.me/c/1234567890/45
-      • Public channel link:  https://t.me/channel_username/45
-      • Raw message ID integer (defaults to DB_CHANNEL_ID)
-    """
     if msg.forward_from_chat and msg.forward_from_message_id:
         return msg.forward_from_chat.id, msg.forward_from_message_id
 
@@ -73,11 +95,11 @@ async def extract_channel_and_msg_id(
     if txt.isdigit():
         return Config.DB_CHANNEL_ID, int(txt)
 
-    priv = re.search(r"t.me/c/(d+)/(d+)", txt)
+    priv = re.search(r"t\.me/c/(\d+)/(\d+)", txt)
     if priv:
         return int(f"-100{priv.group(1)}"), int(priv.group(2))
 
-    pub = re.search(r"t.me/([A-Za-z][A-Za-z0-9_]{3,})/(d+)", txt)
+    pub = re.search(r"t\.me/([A-Za-z][A-Za-z0-9_]{3,})/(\d+)", txt)
     if pub:
         try:
             chat = await client.get_chat(pub.group(1))
@@ -94,6 +116,8 @@ async def cmd_batch(client: Client, msg: Message) -> None:
         return
     text, kb = build_batch_menu()
     await msg.reply_text(text, reply_markup=kb)
+    if db.get_settings().get("temp_msg_auto_delete", True):
+        await safe_delete_msg(msg)
 
 
 @Client.on_callback_query(filters.regex(r"^bat:"))
@@ -125,20 +149,18 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
         return
 
     if data == "bat:upload":
-        USER_STATES[user_id] = {"mode": "batch_upload", "data": {"msg_ids": [], "cleanup_ids": []}}
-        kb = InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton("✅ Finish & Generate Link", callback_data="bat:finish")],
-                [InlineKeyboardButton("❌ Cancel", callback_data="util:close")],
-            ]
-        )
-        await safe_edit(
-            cb,
-            "📤 <b>Multi-File Batch Upload Active!</b>\n\n"
-            "Send files, forwards, or private channel links (<code>t.me/c/...</code>), then tap <b>✅ Finish</b>.",
-            kb,
-        )
-        await cb.answer()
+        t, kb = build_upload_panel(0)
+        await safe_edit(cb, t, kb)
+        USER_STATES[user_id] = {
+            "mode": "batch_upload",
+            "data": {
+                "msg_ids": [],
+                "panel_chat_id": cb.message.chat.id,
+                "panel_msg_id": cb.message.id,
+                "panel_is_media": bool(cb.message.media),
+            },
+        }
+        await cb.answer("Send files now!")
         return
 
     if data == "bat:finish":
@@ -152,12 +174,11 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
             USER_STATES[user_id] = state
             return
         await cb.answer("Generating batch link...")
-        if db.get_settings().get("temp_msg_auto_delete", True):
-            cleanup = state["data"].get("cleanup_ids", [])
-            if cleanup:
-                await delete_message_ids(client, cb.message.chat.id, cleanup)
         _, primary, raw, shortened = await create_batch_link(ids, user_id, is_range=False)
         await send_link_card(cb.message, primary, raw, shortened, label="Batch", count=len(ids))
+        if not state["data"].get("panel_is_media"):
+            await safe_delete_msg(cb.message)
+        asyncio.create_task(refill_verify_pool())
 
 
 async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
@@ -176,11 +197,10 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             )
             return
 
-        # Verify bot has access to read that channel
         try:
             test_msg = await client.get_messages(chat_id, first_id)
             if not test_msg or test_msg.empty:
-                raise ValueError("Empty or inaccessible message")
+                raise ValueError("Empty or inaccessible")
         except Exception:
             await reply_temp(
                 client,
@@ -245,10 +265,10 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             label = "Private Channel Batch"
 
         await send_link_card(msg, primary, raw, shortened, label=label, count=count)
+        asyncio.create_task(refill_verify_pool())
         return
 
     if mode == "batch_upload":
-        # Allow pasting a private/public channel link directly into Multi-File Upload Batch!
         src_chat_id, src_msg_id = await extract_channel_and_msg_id(client, msg)
         if src_chat_id and src_msg_id and not msg.media and not msg.forward_from_chat:
             if src_chat_id == Config.DB_CHANNEL_ID:
@@ -272,15 +292,19 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
 
         state["data"]["msg_ids"].append(db_id)
         total = len(state["data"]["msg_ids"])
-        kb = InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton(f"✅ Finish Batch ({total} files)", callback_data="bat:finish")],
-                [InlineKeyboardButton("❌ Cancel", callback_data="util:close")],
-            ]
-        )
-        ack = await msg.reply_text(
-            f"📥 Added file <b>#{total}</b>! Send more or tap <b>Finish</b>.",
-            reply_markup=kb,
-            quote=True,
-        )
-        cleanup_ids.append(ack.id)
+
+        # Auto-delete uploaded file & update SAME Finish Batch panel in-place!
+        await safe_delete_msg(msg)
+
+        t, kb = build_upload_panel(total)
+        p_chat = state["data"].get("panel_chat_id")
+        p_msg = state["data"].get("panel_msg_id")
+        p_media = bool(state["data"].get("panel_is_media", False))
+        updated = False
+        if p_chat and p_msg:
+            updated = await safe_edit_message(client, p_chat, p_msg, p_media, t, kb)
+        if not updated:
+            new_panel = await client.send_message(msg.chat.id, t, reply_markup=kb)
+            state["data"]["panel_chat_id"] = new_panel.chat.id
+            state["data"]["panel_msg_id"] = new_panel.id
+            state["data"]["panel_is_media"] = False
