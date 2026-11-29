@@ -1,19 +1,257 @@
-# UltraFileStoreBot v2.3 Pro
+<div align="center">
 
-Clean, ultra-fast, modular Telegram File Store Bot with **Turbo 0ms Verify Pool**, **Clean In-Place Multi-File Batch**, **User Controls**, **Private Channel Batching** & **100% live `/settings` control**.
+<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,11,20&height=220&section=header&text=UltraFileStoreBot%20Pro&fontSize=48&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=v2.3%20Pro%20%E2%80%A2%20Fast%20%E2%80%A2%20Clean%20%E2%80%A2%20100%25%20Live%20Customizable&descAlignY=60&descSize=18" width="100%" alt="header"/>
 
-## Features
-- **Turbo 0ms Verify Page Engine:** Pre-shortens Per-Link & Unlimited verify links in a background pool (`/settings -> URL Shortener -> Turbo Pool`), uses 0ms RAM token lookup & non-blocking cleanup.
-- **3-Mode URL Shortener:** Direct | Per-Link Verify (auto-deletes previous verify prompt & success) | Unlimited Pass Verify.
-- **Clean Multi-File Batch Upload (`/batch`):** Auto-deletes every uploaded file and updates the same `Finish Batch (N files)` button in-place + supports Private Channel Range Batches.
-- **Dedicated User Controls (`/settings -> User Controls`):** Maintenance Mode, User Replies (Silent/ON), Protect Content, Public Upload, VIP FSub Skip & `/start` button visibility (`My Plan`, `About`, `Help`, `Admin`).
-- **Quality Template Builder (`/post`):** `480p / 720p / 1080p` + custom qualities, poster photo, auto-deletes sent files, parallel link generation.
-- **1-Tap Native Copy Link Button:** Automatic copyable link when sending any file or link.
-- **Force-Sub Banner Image + Join-Request FSub + Auto-Delete on Join.**
-- **VIP / Pro Users (`/addpro`, `/delpro`, `/prolist`, `/myplan`) & Moderation (`/ban`, `/unban`, `/broadcast`, `/pbroadcast`).**
+<a href="https://git.io/typing-svg">
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=22&duration=3000&pause=800&color=00D8FF&center=true&vCenter=true&multiline=false&width=720&height=60&lines=%E2%9A%A1+Ultra-Fast+Telegram+File+Store+Bot;%E2%9A%A1+Turbo+0ms+Verify+Pool;%F0%9F%94%97+3-Mode+URL+Shortener+%2B+Verify+System;%F0%9F%93%A1+Batch+from+Any+Private+Channel;%F0%9F%94%87+Silent+Auto-Delete+%E2%80%A2+Zero+Clutter;%F0%9F%8E%AC+Auto-Cleaning+Post+Template+Builder;%F0%9F%91%A4+Full+User+Controls+%26+Maintenance+Mode;%F0%9F%9B%A0%EF%B8%8F+Control+Everything+Live+via+%2Fsettings" alt="Typing SVG" />
+</a>
 
-## Render Environment Variables
-- Required: `API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID`, `DB_CHANNEL_ID`
-- Recommended: `MONGO_URI`, `LOG_CHANNEL_ID`, `PORT=8080`
-- Build Command: `pip install -r requirements.txt`
-- Start Command: `python3 bot.py`
+<br/>
+
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Pyrofork](https://img.shields.io/badge/Pyrofork-2.3.45+-2CA5E0?style=for-the-badge&logo=telegram&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-Atlas-47A248?style=for-the-badge&logo=mongodb&logoColor=white)
+![Render](https://img.shields.io/badge/Deploy-Render-46E3B7?style=for-the-badge&logo=render&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white)
+![Version](https://img.shields.io/badge/Version-2.3%20Pro-ff69b4?style=for-the-badge)
+
+<p>
+  <a href="#-features">✨ Features</a> •
+  <a href="#-whats-new-in-v23-pro">🆕 What's New</a> •
+  <a href="#-commands">🤖 Commands</a> •
+  <a href="#-deploy">🚀 Deploy</a> •
+  <a href="#-environment-variables">🔐 Variables</a> •
+  <a href="#-project-structure">📁 Structure</a>
+</p>
+
+</div>
+
+---
+
+## 📖 About
+
+**UltraFileStoreBot Pro** is a clean, ultra-fast, **modular Telegram File Store Bot**.
+Store files in a private DB Channel, generate shareable deep links, protect them with a URL shortener + verification, and let the bot auto-clean everything — all controlled **live from Telegram** with `/settings`. No redeploy needed for any change. ⚡
+
+---
+
+## ✨ Features
+
+| | Feature | Description |
+|---|---|---|
+| ⚡ | **Turbo 0ms Verify Pool** | Verify links are pre-shortened in a background pool for instant pages |
+| 🔗 | **3-Mode URL Shortener** | Direct • Per-Link Verify • Unlimited Pass Verify |
+| 📡 | **Any Private Channel Batch** | `/batch` from DB Channel **or** any private channel (Bot must be Admin) |
+| 🧹 | **Clean Multi-File Batch** | Uploaded files auto-delete & one `Finish Batch (N files)` button updates in-place |
+| 👤 | **User Controls** | Maintenance Mode, User Replies, Protect Content, Public Upload, VIP FSub Skip, `/start` button visibility |
+| 📋 | **1-Tap Copy Link** | Native copyable link button on every file / link sent |
+| 🔇 | **Silent Auto-Delete** | Files + warning deleted quietly when timer ends — no "Files Deleted" text |
+| 🎬 | **Template Builder** | `/post` builds 480p / 720p / 1080p + custom quality posts, poster photo, parallel link generation |
+| 💎 | **VIP / Pro Users** | `/addpro` with `7d`, `1mo`, `12h`, `lifetime` durations |
+| 📢 | **Force-Sub** | Multi-channel + join-request support, banner image, prompt auto-deletes on join |
+| 🛡️ | **Protect Content** | Block forwarding / saving of delivered files |
+| 📝 | **Custom `script.py`** | Edit every text, emoji & button label in one file (HTML supported) |
+| 🚫 | **Custom `/cancel`** | Change the message or turn it OFF completely |
+| 🤫 | **Silent User Mode** | Normal users get **zero** replies except `/start` (toggleable) |
+| 👑 | **Multi-Admin** | Owner = super-admin, add extra admins live |
+| 📣 | **Broadcast** | Normal + pinned broadcast to all users |
+| 🚦 | **Ban System** | `/ban`, `/unban`, `/banlist` |
+| 💾 | **Dual Database** | MongoDB (recommended) with built-in SQLite fallback |
+| 🌐 | **Keep-Alive Server** | Built-in `/health` endpoint for Render / Koyeb / Railway / Heroku |
+
+---
+
+## 🆕 What's New in v2.3 Pro
+
+<details open>
+<summary><b>⚡ Turbo 0ms Verify Page Engine</b> — <code>/settings → URL Shortener → Turbo Pool</code></summary>
+
+Per-Link & Unlimited verify links are **pre-shortened in a background pool**, with instant RAM token lookup and non-blocking cleanup — so users never wait on the verify page.
+
+</details>
+
+<details open>
+<summary><b>🧹 Clean Multi-File Batch Upload</b> — <code>/batch</code></summary>
+
+Every uploaded file is auto-deleted and the same **`Finish Batch (N files)`** button updates **in-place**. Private Channel Range Batches still supported.
+
+</details>
+
+<details>
+<summary><b>👤 Dedicated User Controls</b> — <code>/settings → User Controls</code></summary>
+
+- 🔧 **Maintenance Mode** (with custom message)
+- 🤫 **User Replies** (Silent / ON)
+- 🛡️ **Protect Content**
+- 📤 **Public Upload**
+- 💎 **VIP FSub Skip**
+- 🔘 **/start button visibility** — `My Plan`, `About`, `Help`, `Admin`
+
+</details>
+
+<details>
+<summary><b>🎬 Upgraded Quality Template Builder</b> — <code>/post</code></summary>
+
+`480p / 720p / 1080p` + **custom qualities**, poster photo, auto-deletes sent files, and **parallel link generation**.
+
+</details>
+
+<details>
+<summary><b>📋 1-Tap Native Copy Link Button</b></summary>
+
+Every file or link the bot sends gets an automatic one-tap copyable link button.
+
+</details>
+
+<details>
+<summary><b>📢 Force-Sub Banner Image</b></summary>
+
+Add a banner image to the Force-Sub prompt — works with Join-Request FSub and auto-deletes on join.
+
+</details>
+
+<details>
+<summary><b>🔗 Still Included from v2.2</b></summary>
+
+3-Mode URL Shortener • Silent File Auto-Delete • Custom `/cancel` message & toggle • Any Private Channel `/batch`.
+
+</details>
+
+---
+
+## 🤖 Commands
+
+### 👤 User
+| Command | What it does |
+|---|---|
+| `/start` | Start the bot / open shared file links |
+| `/help` | Help page |
+| `/myplan` | Check your Free / VIP plan & verification status |
+| `/ping` | Check bot responsiveness |
+| `/cancel` | Cancel the active action |
+
+### 👑 Admin
+| Command | What it does |
+|---|---|
+| `/settings` | **Live control panel** for the whole bot |
+| `/genlink` | Generate a link for a single file |
+| `/batch` | Create a multi-file / range batch link |
+| `/post` or `/template` | Quality-template post builder |
+| `/addpro <id> <time>` | Give VIP (e.g. `7d`, `1mo`, `12h`, `lifetime`) |
+| `/delpro <id>` | Remove VIP |
+| `/prolist` | List all VIP users |
+| `/broadcast` / `/pbroadcast` | Broadcast / pinned broadcast |
+| `/ban` • `/unban` • `/banlist` | Manage banned users |
+| `/stats` | Bot statistics |
+
+---
+
+## 🚀 Deploy
+
+### ☁️ Render (Web Service)
+
+1. Push this project to **GitHub**.
+2. Create a **Web Service** on [Render](https://render.com).
+3. Set **Build Command:** `pip install -r requirements.txt`
+4. Set **Start Command:** `python3 bot.py`
+5. Add the [environment variables](#-environment-variables).
+6. Send `/settings` to your bot and customize everything live! 🎉
+
+### 🐳 Docker
+
+```bash
+docker build -t ultrafilestorebot .
+docker run -d --env-file .env -p 8080:8080 ultrafilestorebot
+```
+
+### 💻 Local / VPS
+
+```bash
+git clone https://github.com/<your-username>/UltraFileStoreBot-Pro
+cd UltraFileStoreBot-Pro
+pip install -r requirements.txt
+cp .env.example .env      # then fill in your values
+python3 bot.py
+```
+
+> 💡 Also works on **Koyeb, Railway & Heroku** — a `Procfile` and `Dockerfile` (Python 3.12) are included.
+
+---
+
+## 🔐 Environment Variables
+
+| Variable | Required | Description |
+|---|:---:|---|
+| `API_ID` | ✅ | Telegram API ID from [my.telegram.org](https://my.telegram.org) |
+| `API_HASH` | ✅ | Telegram API Hash |
+| `BOT_TOKEN` | ✅ | Bot token from [@BotFather](https://t.me/BotFather) |
+| `OWNER_ID` | ✅ | Your Telegram user ID (super-admin) |
+| `DB_CHANNEL_ID` | ✅ | Private channel ID where files are stored (Bot must be Admin) |
+| `LOG_CHANNEL_ID` | ⚪ | Channel for logs & startup message |
+| `MONGO_URI` | ⭐ | MongoDB URI (free Atlas recommended; SQLite is used if empty) |
+| `DB_NAME` | ⚪ | Database name — default `UltraFileStoreBot` |
+| `PORT` | ⚪ | Web server port — default `8080` |
+| `WORKERS` | ⚪ | Pyrogram workers — default `32` |
+
+---
+
+## 📁 Project Structure
+
+```text
+UltraFileStoreBot-Pro/
+├── bot.py              # 🚀 Main entry point
+├── config.py           # ⚙️ Env config + default live settings
+├── script.py           # 📝 All texts & messages (edit here!)
+├── web_server.py       # 🌐 Keep-alive /health server
+├── helper/
+│   ├── database.py     # 💾 MongoDB + SQLite layer
+│   └── utils.py        # 🧰 Shared helpers
+├── plugins/
+│   ├── start.py        # 👋 /start, /help, /cancel, /ping
+│   ├── settings.py     # 🛠️ Live /settings panel
+│   ├── batch.py        # 📡 Batch links
+│   ├── template.py     # 🎬 /post template builder
+│   ├── autolink.py     # 🔗 Auto link generator & router
+│   ├── delivery.py     # 📦 File delivery + auto-delete
+│   ├── join_request.py # 📢 Force-sub join handling
+│   ├── pro_users.py    # 💎 VIP system
+│   ├── channel_post.py # 📣 Channel post handling
+│   └── admin.py        # 👑 Stats, broadcast, ban
+├── Dockerfile
+├── Procfile
+├── requirements.txt
+└── .env.example
+```
+
+---
+
+## 🛠️ Tech Stack
+
+<div align="center">
+
+![Python](https://img.shields.io/badge/-Python-3776AB?style=flat-square&logo=python&logoColor=white)
+![Pyrogram](https://img.shields.io/badge/-Pyrofork-2CA5E0?style=flat-square&logo=telegram&logoColor=white)
+![aiohttp](https://img.shields.io/badge/-aiohttp-2C5BB4?style=flat-square&logo=aiohttp&logoColor=white)
+![Motor](https://img.shields.io/badge/-Motor-47A248?style=flat-square&logo=mongodb&logoColor=white)
+![uvloop](https://img.shields.io/badge/-uvloop-FF6F00?style=flat-square)
+![SQLite](https://img.shields.io/badge/-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)
+
+</div>
+
+---
+
+## 💖 Credits
+
+<div align="center">
+
+Made with ❤️ by **Tech Gokul**
+
+[![YouTube](https://img.shields.io/badge/YouTube-Tech%20Gokul-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtube.com/@tech_gokul)
+
+⭐ **Star this repo if it helped you!** ⭐
+
+<img src="https://readme-typing-svg.demolab.com?font=Fira+Code&size=16&duration=2500&pause=600&color=F7B93E&center=true&vCenter=true&width=420&height=30&lines=Thanks+for+visiting!+%F0%9F%92%99;Happy+Botting!+%F0%9F%A4%96%E2%9A%A1" alt="footer typing" />
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,11,20&height=120&section=footer" width="100%" alt="footer"/>
+
+</div>
