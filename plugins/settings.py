@@ -17,10 +17,16 @@ from pyrogram.types import (
 from config import Config
 from helper.database import db
 from helper.utils import (
+    ACTIVE_VERIFY_TOKENS,
+    FSUB_PROMPT_MSGS,
     INVITE_LINK_CACHE,
+    KNOWN_USERS_SET,
+    SHORTLINK_CACHE,
     USER_STATES,
     VERIFY_POOL,
     VERIFY_POOL_SIZE,
+    VERIFY_PROMPT_MSGS,
+    VERIFY_SUCCESS_MSGS,
     clear_verify_pool,
     delete_message_ids,
     format_duration,
@@ -34,6 +40,7 @@ from helper.utils import (
     safe_edit,
     safe_edit_message,
     schedule_delete_msgs,
+    send_log,
     shorten_url,
 )
 from script import Script
@@ -68,9 +75,9 @@ EDIT_PROMPTS: Dict[str, str] = {
     "custom_caption": "✏️ Send new <b>Custom Caption</b> (<code>{filename}</code>, <code>{filesize}</code>, <code>{caption}</code>):",
     "add_quality": "➕ Send new <b>Quality Label</b> (e.g. <code>4K</code>, <code>HDRip</code>):",
     "rem_quality": "➖ Send exact <b>Quality Label</b> to remove (e.g. <code>480p</code>):",
-    "template_header": "✏️ Send new <b>Template Header</b> (use <code>{title}</code>):",
+    "template_header": "✏️ Send new <b>Template Header</b> (use <code>{title}</code>, or send <code>none</code> to clear):",
     "template_row": "✏️ Send new <b>Template Row</b> (use <code>{quality}</code> &amp; <code>{link}</code>):",
-    "template_footer": "✏️ Send new <b>Template Footer</b> (or <code>none</code> to clear):",
+    "template_footer": "✏️ Send new <b>Template Footer</b> (or send <code>none</code> to clear):",
     "add_fsub": "📢 Send <b>Channel ID</b> (<code>-100...</code>) OR forward a post from that channel:",
     "log_channel_id": "📋 Send <b>Log Channel ID</b> (<code>-100...</code>), forward a post from it, or send <code>0</code> to disable:",
     "add_admin": "👤 Send numeric <b>User ID</b> to add as Admin:",
@@ -115,11 +122,36 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
             ],
             [
                 InlineKeyboardButton("🛡️ Admins & Logs", callback_data="set:security"),
+                InlineKeyboardButton("♻️ Reset Data", callback_data="set:reset_confirm"),
             ],
             [
                 InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home"),
                 InlineKeyboardButton(Script.BTN_CLOSE, callback_data="util:close"),
             ],
+        ]
+    )
+    return text, kb
+
+
+def render_reset_confirm_menu() -> Tuple[str, InlineKeyboardMarkup]:
+    text = (
+        "⚠️ <b>Confirm Database Reset</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Are you sure you want to wipe all stored data?\n\n"
+        "🗑️ <b>Will Be Deleted:</b>\n"
+        "• All Bot Users (<code>users</code>)\n"
+        "• All Force-Sub Join Requests (<code>join_requests</code>)\n"
+        "• All Stored Links &amp; Delivery Stats (<code>links</code>)\n"
+        "• All In-Memory Caches\n\n"
+        "🛡️ <b>Safe (No Changes):</b>\n"
+        "• All <b>Bot Settings</b> (FSub channels, Shortener, Templates, Admins, Messages, Auto-Delete) will remain <b>100% untouched</b>!"
+    )
+    kb = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ Yes, Reset Now", callback_data="set:reset_execute"),
+                InlineKeyboardButton("❌ No, Cancel", callback_data="set:home"),
+            ]
         ]
     )
     return text, kb
@@ -288,6 +320,9 @@ def render_templates_menu() -> Tuple[str, InlineKeyboardMarkup]:
     quals = s.get("template_qualities", [])
     btn_mode = "🔘 Buttons" if s.get("template_button_mode") else "🔗 Hyperlinks"
     auto_sh = "🟢 ON" if s.get("auto_shorten_template", True) else "🔴 OFF"
+    hdr_val = s.get("template_header") or "Not Set"
+    row_val = s.get("template_row") or "<b>{quality} - {link}</b>"
+    ftr_val = s.get("template_footer") or "Not Set"
 
     text = (
         "🎬 <b>Quality Post Template Settings</b>\n"
@@ -295,9 +330,9 @@ def render_templates_menu() -> Tuple[str, InlineKeyboardMarkup]:
         f"• <b>Qualities:</b> <code>{html.escape(', '.join(quals))}</code>\n"
         f"• <b>Link Style:</b> {btn_mode}\n"
         f"• <b>Auto-Shorten:</b> {auto_sh}\n\n"
-        f"📌 <b>Header:</b> <code>{html.escape(s['template_header'])}</code>\n"
-        f"📌 <b>Row:</b> <code>{html.escape(s['template_row'])}</code>\n"
-        f"📌 <b>Footer:</b> <code>{html.escape(s['template_footer'])}</code>"
+        f"📌 <b>Header:</b> <code>{html.escape(hdr_val)}</code>\n"
+        f"📌 <b>Row:</b> <code>{html.escape(row_val)}</code>\n"
+        f"📌 <b>Footer:</b> <code>{html.escape(ftr_val)}</code>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -512,6 +547,47 @@ async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
 
     if not is_admin(user_id):
         await cb.answer("🔒 Admin access required!", show_alert=True)
+        return
+
+    if data == "set:reset_confirm":
+        t, kb = render_reset_confirm_menu()
+        await safe_edit(cb, t, kb)
+        await cb.answer()
+        return
+
+    if data == "set:reset_execute":
+        await cb.answer("♻️ Cleaning database...")
+        deleted = await db.reset_all_data()
+
+        # Clear all runtime caches (without touching bot settings)
+        KNOWN_USERS_SET.clear()
+        ACTIVE_VERIFY_TOKENS.clear()
+        FSUB_PROMPT_MSGS.clear()
+        VERIFY_PROMPT_MSGS.clear()
+        VERIFY_SUCCESS_MSGS.clear()
+        SHORTLINK_CACHE.clear()
+        INVITE_LINK_CACHE.clear()
+        clear_verify_pool()
+        asyncio.create_task(refill_verify_pool())
+
+        result_text = (
+            "✅ <b>Database Reset Complete!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"👥 <b>Users Cleared:</b> <code>{deleted['users']}</code>\n"
+            f"📢 <b>FSub Join Requests Cleared:</b> <code>{deleted['join_requests']}</code>\n"
+            f"🔗 <b>Stored Links Cleared:</b> <code>{deleted['links']}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🛡️ <b>Bot Settings:</b> <code>Unchanged (Safe)</code>"
+        )
+        back_kb = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")]]
+        )
+        await safe_edit(cb, result_text, back_kb)
+        await send_log(
+            client,
+            f"♻️ <b>Database Reset Executed by</b> <code>{user_id}</code>\n"
+            f"Users: <code>{deleted['users']}</code> | FSub Reqs: <code>{deleted['join_requests']}</code> | Links: <code>{deleted['links']}</code>",
+        )
         return
 
     if data.startswith("shmode:"):
@@ -833,7 +909,7 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
 
         if field in ("shortener_domain", "shortener_api", "tutorial_url"):
             val = "" if text_val.lower() == "none" else text_val
-        elif field == "template_footer" and text_val.lower() == "none":
+        elif field in ("template_header", "template_footer") and text_val.lower() == "none":
             val = ""
         else:
             val = msg.text.html if msg.text else text_val

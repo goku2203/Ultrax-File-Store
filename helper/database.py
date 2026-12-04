@@ -148,6 +148,40 @@ class Database:
             async with self._sqlite_lock:
                 await asyncio.to_thread(_upsert)
 
+    async def reset_all_data(self) -> Dict[str, int]:
+        """Delete all users, join_requests (fsub), and links data while keeping settings untouched."""
+        if self.use_mongo:
+            u_res = await self.mongo_db.users.delete_many({})
+            j_res = await self.mongo_db.join_requests.delete_many({})
+            l_res = await self.mongo_db.links.delete_many({})
+            return {
+                "users": u_res.deleted_count,
+                "join_requests": j_res.deleted_count,
+                "links": l_res.deleted_count,
+            }
+        else:
+            def _wipe():
+                cur = self.sqlite_conn.cursor()
+                cur.execute("SELECT COUNT(*) FROM users")
+                u_cnt = cur.fetchone()[0]
+                cur.execute("SELECT COUNT(*) FROM join_requests")
+                j_cnt = cur.fetchone()[0]
+                cur.execute("SELECT COUNT(*) FROM links")
+                l_cnt = cur.fetchone()[0]
+
+                cur.execute("DELETE FROM users")
+                cur.execute("DELETE FROM join_requests")
+                cur.execute("DELETE FROM links")
+                self.sqlite_conn.commit()
+                return {
+                    "users": u_cnt,
+                    "join_requests": j_cnt,
+                    "links": l_cnt,
+                }
+
+            async with self._sqlite_lock:
+                return await asyncio.to_thread(_wipe)
+
     async def add_user(self, user_id: int) -> bool:
         now = time.time()
         if self.use_mongo:

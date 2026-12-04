@@ -1,12 +1,15 @@
 # Quality Post Template Builder (/post, /template) — 480p / 720p / 1080p
-# Auto-deletes uploaded files immediately, generates links in parallel & warms Turbo Pool!
+# Auto-deletes uploaded files immediately, generates links in parallel,
+# includes Header/Footer ONLY if configured, and adds a 1-Tap Bold Copy Button!
 
 import asyncio
 import html
 import logging
+import re
 import secrets
 from typing import Dict, List, Tuple
 
+import aiohttp
 from pyrogram import Client, filters
 from pyrogram.types import (
     CallbackQuery,
@@ -15,7 +18,12 @@ from pyrogram.types import (
     Message,
 )
 
-from config import DEFAULT_SETTINGS
+try:
+    from pyrogram.types import CopyTextButton
+except ImportError:
+    CopyTextButton = None
+
+from config import Config, DEFAULT_SETTINGS
 from helper.database import db
 from helper.utils import (
     USER_STATES,
@@ -25,6 +33,7 @@ from helper.utils import (
     is_admin,
     refill_verify_pool,
     reply_temp,
+    runtime,
     safe_delete_msg,
     safe_edit,
     safe_edit_message,
@@ -35,10 +44,38 @@ from helper.utils import (
 logger = logging.getLogger("FileStoreBot.Template")
 
 
+def html_to_bold_copy(html_text: str) -> str:
+    """Convert HTML post text to Telegram Markdown **Bold** so pasting in any chat/channel renders Bold."""
+    def _repl_link(m: re.Match) -> str:
+        url = m.group(1).strip()
+        label = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        if not label or label == url:
+            return url
+        return f"{label} - {url}"
+
+    cleaned = re.sub(
+        r"<a\s+href=['\"]([^'\"]+)['\"][^>]*>(.*?)</a>",
+        _repl_link,
+        html_text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = html.unescape(cleaned)
+
+    bold_lines: List[str] = []
+    for line in cleaned.splitlines():
+        stripped = line.strip()
+        if stripped:
+            bold_lines.append(f"**{stripped}**")
+        else:
+            bold_lines.append("")
+    return "\n".join(bold_lines).strip()
+
+
 def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
     state = USER_STATES.get(user_id, {})
     data = state.get("data", {})
-    title = data.get("title", "Untitled")
+    title = data.get("title", "")
     has_poster = bool(data.get("poster"))
     slots: Dict[str, List[int]] = data.get("slots", {})
     active_q = data.get("active_quality")
@@ -48,11 +85,13 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
     lines = [
         "🎬 <b>Post Template Builder</b>",
         "━━━━━━━━━━━━━━━━━━━━",
-        f"📌 <b>Title:</b> {html.escape(title)}",
-        f"🖼️ <b>Poster:</b> {'✅ Attached' if has_poster else '❌ None'}",
-        "",
-        "📂 <b>Quality Slots:</b>",
     ]
+    if title:
+        lines.append(f"📌 <b>Title:</b> {html.escape(title)}")
+    lines.append(f"🖼️ <b>Poster:</b> {'✅ Attached' if has_poster else '❌ None'}")
+    lines.append("")
+    lines.append("📂 <b>Quality Slots:</b>")
+
     for q in all_qualities:
         cnt = len(slots.get(q, []))
         marker = "👈 <b>ACTIVE (Send files now!)</b>" if q == active_q else ""
@@ -93,29 +132,126 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
     return "\n".join(lines), InlineKeyboardMarkup(buttons)
 
 
+async def _start_builder_session(client: Client, chat_id: int, user_id: int) -> None:
+    header_tpl = (db.get_settings().get("template_header") or "").strip()
+    if header_tpl:
+        p = await client.send_message(
+            chat_id,
+            "🎬 <b>Post Template Builder Started!</b>\n\n"
+            "✏️ Send the <b>Movie / File Title</b> (or send a Poster Photo with Title as caption).\n"
+            "<i>Type /cancel anytime to abort.</i>",
+        )
+        USER_STATES[user_id] = {
+            "mode": "tpl_title",
+            "data": {
+                "title": "",
+                "poster": "",
+                "slots": {},
+                "active_quality": None,
+                "cleanup_ids": [p.id],
+                "dash_chat_id": None,
+                "dash_msg_id": None,
+            },
+        }
+    else:
+        USER_STATES[user_id] = {
+            "mode": "tpl_collect",
+            "data": {
+                "title": "",
+                "poster": "",
+                "slots": {},
+                "active_quality": None,
+                "cleanup_ids": [],
+                "dash_chat_id": None,
+                "dash_msg_id": None,
+            },
+        }
+        t, kb = build_template_dashboard(user_id)
+        dash = await client.send_message(chat_id, t, reply_markup=kb)
+        USER_STATES[user_id]["data"]["dash_chat_id"] = dash.chat.id
+        USER_STATES[user_id]["data"]["dash_msg_id"] = dash.id
+
+
 @Client.on_message(filters.command(["post", "template"]) & filters.private)
 async def cmd_post_builder(client: Client, msg: Message) -> None:
     if not is_admin(msg.from_user.id):
         return
-    p = await msg.reply_text(
-        "🎬 <b>Post Template Builder Started!</b>\n\n"
-        "✏️ Send the <b>Movie / File Title</b> (or send a Poster Photo with Title as caption).\n"
-        "<i>Type /cancel anytime to abort.</i>"
-    )
-    USER_STATES[msg.from_user.id] = {
-        "mode": "tpl_title",
-        "data": {
-            "title": "",
-            "poster": "",
-            "slots": {},
-            "active_quality": None,
-            "cleanup_ids": [p.id],
-            "dash_chat_id": None,
-            "dash_msg_id": None,
-        },
-    }
+    await _start_builder_session(client, msg.chat.id, msg.from_user.id)
     if db.get_settings().get("temp_msg_auto_delete", True):
         await safe_delete_msg(msg)
+
+
+async def _send_post_with_copy_button(
+    client: Client,
+    chat_id: int,
+    final_text: str,
+    copy_text_val: str,
+    inline_buttons: List[List[InlineKeyboardButton]],
+    poster: str = "",
+) -> None:
+    can_native_copy = bool(copy_text_val and len(copy_text_val) <= 256)
+
+    # 1) Send via Official Telegram Bot API for 100% guaranteed Native 1-Tap Copy Button
+    if runtime.http_session and Config.BOT_TOKEN and can_native_copy:
+        bot_api_kb: List[List[dict]] = []
+        for row in inline_buttons:
+            bot_api_kb.append([{"text": b.text, "url": b.url} for b in row if b.url])
+        bot_api_kb.append(
+            [{"text": "📋 Copy Post", "copy_text": {"text": copy_text_val}}]
+        )
+
+        try:
+            if poster:
+                api_url = f"https://api.telegram.org/bot{Config.BOT_TOKEN}/sendPhoto"
+                payload_json = {
+                    "chat_id": chat_id,
+                    "photo": poster,
+                    "caption": final_text,
+                    "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": bot_api_kb},
+                }
+            else:
+                api_url = f"https://api.telegram.org/bot{Config.BOT_TOKEN}/sendMessage"
+                payload_json = {
+                    "chat_id": chat_id,
+                    "text": final_text,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                    "reply_markup": {"inline_keyboard": bot_api_kb},
+                }
+            async with runtime.http_session.post(
+                api_url,
+                json=payload_json,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status == 200:
+                    res_data = await resp.json()
+                    if res_data.get("ok"):
+                        return
+                logger.warning("Bot API template copy_text send failed (HTTP %s)", resp.status)
+        except Exception as exc:
+            logger.warning("Bot API template send fallback triggered: %s", exc)
+
+    # 2) Safe fallback via Pyrogram Client
+    kb_rows = [list(r) for r in inline_buttons]
+    if CopyTextButton is not None and can_native_copy:
+        kb_rows.append(
+            [InlineKeyboardButton("📋 Copy Post", copy_text=CopyTextButton(text=copy_text_val))]
+        )
+    rm = InlineKeyboardMarkup(kb_rows) if kb_rows else None
+
+    if poster:
+        try:
+            await client.send_photo(
+                chat_id=chat_id, photo=poster, caption=final_text, reply_markup=rm
+            )
+            return
+        except Exception as exc:
+            logger.warning("Poster send failed: %s", exc)
+
+    await client.send_message(
+        chat_id=chat_id, text=final_text, reply_markup=rm, disable_web_page_preview=True
+    )
 
 
 async def generate_final_template_post(client: Client, chat_id: int, user_id: int) -> None:
@@ -138,19 +274,15 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
 
     settings = db.get_settings()
     allow_sh = bool(settings.get("auto_shorten_template", True))
-    title = html.escape(data.get("title", "Untitled"))
+    title = html.escape(data.get("title", "").strip())
 
-    header_tpl = settings.get("template_header", DEFAULT_SETTINGS["template_header"])
-    row_tpl = settings.get("template_row", DEFAULT_SETTINGS["template_row"])
-    footer_tpl = settings.get("template_footer", DEFAULT_SETTINGS["template_footer"])
+    header_tpl = (settings.get("template_header") or "").strip()
+    row_tpl = (settings.get("template_row") or DEFAULT_SETTINGS["template_row"]).strip()
+    footer_tpl = (settings.get("template_footer") or "").strip()
     btn_mode = bool(settings.get("template_button_mode", False))
 
-    try:
-        header = header_tpl.format(title=title)
-    except Exception:
-        header = f"🎬 <b>{title}</b>"
-
     rows_text: List[str] = []
+    plain_rows_for_copy: List[str] = []
     inline_buttons: List[List[InlineKeyboardButton]] = []
     btn_row: List[InlineKeyboardButton] = []
 
@@ -169,6 +301,7 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
     )
 
     for quality, primary_url in built_slots:
+        plain_rows_for_copy.append(f"**{quality} - {primary_url}**")
         if btn_mode:
             btn_row.append(InlineKeyboardButton(f"📥 {quality}", url=primary_url))
             if len(btn_row) == 2:
@@ -180,42 +313,57 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
                     row_tpl.format(quality=html.escape(quality), link=primary_url)
                 )
             except Exception:
-                rows_text.append(
-                    f"📀 <b>{html.escape(quality)}:</b> <a href='{primary_url}'>Download</a>"
-                )
+                rows_text.append(f"<b>{html.escape(quality)} - {primary_url}</b>")
 
     if btn_row:
         inline_buttons.append(btn_row)
 
     asyncio.create_task(refill_verify_pool())
 
-    parts = [header]
+    parts: List[str] = []
+    if header_tpl:
+        try:
+            header = header_tpl.format(title=title) if title else header_tpl
+        except Exception:
+            header = header_tpl
+        if header.strip():
+            parts.append(header.strip())
+
     if rows_text:
-        parts.append("\n".join(rows_text))
+        parts.append("\n\n".join(rows_text))
+
     if footer_tpl:
         parts.append(footer_tpl)
-    final_text = "\n\n".join(parts)
 
-    rm = InlineKeyboardMarkup(inline_buttons) if inline_buttons else None
+    final_text = "\n\n".join(parts)
+    if not final_text:
+        # Fallback if button mode is ON and no header/footer set
+        final_text = "\n\n".join(
+            f"<b>{html.escape(q)} - {u}</b>" for q, u in built_slots
+        )
+
+    # Build bold copy payload (so pasting into another chat or channel renders Bold!)
+    copy_text_val = (
+        html_to_bold_copy(final_text)
+        if rows_text or header_tpl or footer_tpl
+        else "\n\n".join(plain_rows_for_copy)
+    )
+
     poster = data.get("poster", "")
 
     ready_note = await client.send_message(
-        chat_id, "🎉 <b>Formatted Post Ready!</b> Forward below to your channel:"
+        chat_id, "🎉 <b>Post Ready!</b> Tap <b>📋 Copy Post</b> below to paste in Bold:"
     )
     if db.get_settings().get("temp_msg_auto_delete", True):
         schedule_delete_msgs(client, chat_id, [ready_note.id], 10)
 
-    if poster:
-        try:
-            await client.send_photo(
-                chat_id=chat_id, photo=poster, caption=final_text, reply_markup=rm
-            )
-            return
-        except Exception as exc:
-            logger.warning("Poster send failed: %s", exc)
-
-    await client.send_message(
-        chat_id=chat_id, text=final_text, reply_markup=rm, disable_web_page_preview=True
+    await _send_post_with_copy_button(
+        client=client,
+        chat_id=chat_id,
+        final_text=final_text,
+        copy_text_val=copy_text_val,
+        inline_buttons=inline_buttons,
+        poster=poster,
     )
 
 
@@ -229,23 +377,7 @@ async def template_callbacks(client: Client, cb: CallbackQuery) -> None:
 
     if data == "tpl:start_new":
         await cb.answer()
-        p = await cb.message.reply_text(
-            "🎬 <b>Post Template Builder Started!</b>\n\n"
-            "✏️ Send the <b>Movie / File Title</b> (or Poster Photo with Title caption).\n"
-            "<i>Type /cancel to abort.</i>"
-        )
-        USER_STATES[user_id] = {
-            "mode": "tpl_title",
-            "data": {
-                "title": "",
-                "poster": "",
-                "slots": {},
-                "active_quality": None,
-                "cleanup_ids": [p.id],
-                "dash_chat_id": None,
-                "dash_msg_id": None,
-            },
-        }
+        await _start_builder_session(client, cb.message.chat.id, user_id)
         return
 
     if data.startswith("tpl:sel:"):

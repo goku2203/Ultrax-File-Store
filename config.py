@@ -108,9 +108,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "tutorial_url": "",
 
     "template_qualities": ["480p", "720p", "1080p"],
-    "template_header": "🎬 <b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━",
-    "template_row": "📀 <b>{quality}:</b> <a href='{link}'>📥 Download Now</a>",
-    "template_footer": "━━━━━━━━━━━━━━━━━━━━\n⚡ <b>Fast Direct Telegram Files!</b>",
+    "template_header": "",
+    "template_row": "<b>{quality} - {link}</b>",
+    "template_footer": "",
     "template_button_mode": False,
     "auto_shorten_template": True,
 
