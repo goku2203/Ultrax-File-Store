@@ -54,6 +54,7 @@ Store files in a private DB Channel, generate shareable deep links, protect them
 | 🚫 | **Custom `/cancel`** | Change the message or turn it OFF completely |
 | 🤫 | **Silent User Mode** | Normal users get **zero** replies except `/start` (toggleable) |
 | 👑 | **Multi-Admin** | Owner = super-admin, add extra admins live |
+| 🔄 | **Reset Controls** | `/settings` → `♻️ Reset Data` wipes users / links, `🔄 Reset Settings` restores every setting to default — each with a confirm screen |
 | 📣 | **Broadcast** | Normal + pinned broadcast to all users |
 | 🚦 | **Ban System** | `/ban`, `/unban`, `/banlist` |
 | 💾 | **Dual Database** | MongoDB (recommended) with built-in SQLite fallback |
@@ -85,6 +86,18 @@ Per-Link & Unlimited verify links are **pre-shortened in a background pool**, wi
 <summary><b>🧹 Clean Multi-File Batch Upload</b> — <code>/batch</code></summary>
 
 Every uploaded file is auto-deleted and the same **`Finish Batch (N files)`** button updates **in-place**. Private Channel Range Batches still supported.
+
+</details>
+
+<details open>
+<summary><b>🔄 Reset Settings Button</b> — <code>/settings → 🔄 Reset Settings</code></summary>
+
+One tap (with a confirm screen) sets **all bot settings back to default** — Auto-Delete, Shortener, Messages, Templates, Force-Sub, Admins & Log Channel.
+
+- 🛡️ **Users, Join Requests & Stored Links stay 100% untouched**
+- 🧹 Shortener / invite-link caches are cleared automatically
+- 📋 Action is logged to the Log Channel
+- ♻️ Need to wipe users & links instead? Use the separate **Reset Data** button
 
 </details>
 
