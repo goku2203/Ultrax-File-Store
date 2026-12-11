@@ -125,6 +125,9 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton("♻️ Reset Data", callback_data="set:reset_confirm"),
             ],
             [
+                InlineKeyboardButton("🔄 Reset Settings", callback_data="set:sreset_confirm"),
+            ],
+            [
                 InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home"),
                 InlineKeyboardButton(Script.BTN_CLOSE, callback_data="util:close"),
             ],
@@ -150,6 +153,29 @@ def render_reset_confirm_menu() -> Tuple[str, InlineKeyboardMarkup]:
         [
             [
                 InlineKeyboardButton("✅ Yes, Reset Now", callback_data="set:reset_execute"),
+                InlineKeyboardButton("❌ No, Cancel", callback_data="set:home"),
+            ]
+        ]
+    )
+    return text, kb
+
+
+def render_settings_reset_confirm_menu() -> Tuple[str, InlineKeyboardMarkup]:
+    text = (
+        "⚠️ <b>Confirm Settings Reset</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Are you sure you want to reset all bot settings to default?\n\n"
+        "🔄 <b>Will Be Reset To Default:</b>\n"
+        "• Auto-Delete, URL Shortener, Messages &amp; Pages\n"
+        "• Templates, Force-Sub Channels &amp; Images\n"
+        "• User Controls, Admins &amp; Log Channel\n\n"
+        "🛡️ <b>Safe (No Changes):</b>\n"
+        "• All <b>Users, Join Requests &amp; Stored Links</b> will remain <b>100% untouched</b>!"
+    )
+    kb = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ Yes, Reset Settings", callback_data="set:sreset_execute"),
                 InlineKeyboardButton("❌ No, Cancel", callback_data="set:home"),
             ]
         ]
@@ -587,6 +613,41 @@ async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
             client,
             f"♻️ <b>Database Reset Executed by</b> <code>{user_id}</code>\n"
             f"Users: <code>{deleted['users']}</code> | FSub Reqs: <code>{deleted['join_requests']}</code> | Links: <code>{deleted['links']}</code>",
+        )
+        return
+
+    if data == "set:sreset_confirm":
+        t, kb = render_settings_reset_confirm_menu()
+        await safe_edit(cb, t, kb)
+        await cb.answer()
+        return
+
+    if data == "set:sreset_execute":
+        await cb.answer("🔄 Resetting settings...")
+        cleared = await db.reset_settings()
+
+        # Clear runtime caches that depend on settings
+        SHORTLINK_CACHE.clear()
+        INVITE_LINK_CACHE.clear()
+        clear_verify_pool()
+        if db.get_settings().get("shortener_mode") in ("per_link", "verify"):
+            asyncio.create_task(refill_verify_pool())
+
+        result_text = (
+            "✅ <b>Settings Reset Complete!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"⚙️ <b>Saved Settings Cleared:</b> <code>{cleared}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🛡️ <b>Users, Join Requests &amp; Links:</b> <code>Unchanged (Safe)</code>"
+        )
+        back_kb = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")]]
+        )
+        await safe_edit(cb, result_text, back_kb)
+        await send_log(
+            client,
+            f"🔄 <b>Settings Reset to Default by</b> <code>{user_id}</code>\n"
+            f"Saved Settings Cleared: <code>{cleared}</code>",
         )
         return
 
