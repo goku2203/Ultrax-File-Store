@@ -182,6 +182,29 @@ class Database:
             async with self._sqlite_lock:
                 return await asyncio.to_thread(_wipe)
 
+    async def reset_settings(self) -> int:
+        """Delete all saved bot settings (back to DEFAULT_SETTINGS). Users/links/join_requests untouched."""
+        if self.use_mongo:
+            doc = await self.mongo_db.settings.find_one({"_id": "global_config"})
+            cleared = max(len(doc) - 1, 0) if doc else 0
+            await self.mongo_db.settings.delete_many({})
+        else:
+            def _wipe_settings():
+                cur = self.sqlite_conn.cursor()
+                cur.execute("SELECT COUNT(*) FROM settings")
+                cnt = cur.fetchone()[0]
+                cur.execute("DELETE FROM settings")
+                self.sqlite_conn.commit()
+                return cnt
+
+            async with self._sqlite_lock:
+                cleared = await asyncio.to_thread(_wipe_settings)
+
+        self._settings_cache = {
+            k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULT_SETTINGS.items()
+        }
+        return cleared
+
     async def add_user(self, user_id: int) -> bool:
         now = time.time()
         if self.use_mongo:
