@@ -611,7 +611,7 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         except Exception:
             await cb.answer("Unable to load the FSub image. Try setting it again.", show_alert=True)
             return
-        schedule_delete_msgs(client, cb.message.chat.id, [preview.id], 20)
+        schedule_delete_msgs(client, cb.message.chat.id, [preview.id], 10)
         await cb.answer("Preview closes in 20 seconds.")
         return
 
