@@ -1,32 +1,96 @@
 # Admin Utilities: /stats, /broadcast, /pbroadcast (Pin), /ban, /unban, /banlist
 
 import asyncio
+import os
 import time
+from pathlib import Path
 
 from pyrogram import Client, filters
 from pyrogram.errors import FloodWait, InputUserDeactivated, UserIsBlocked
 from pyrogram.types import Message
 
 from helper.database import db
-from helper.utils import format_duration, is_admin, reply_temp, runtime, send_log
+from helper.utils import format_bytes, format_duration, is_admin, reply_temp, runtime, send_log
+
+
+def _size(value):
+    if value is None:
+        return "N/A"
+    return format_bytes(value) if value else "0 B"
+
+
+async def _storage_line() -> str:
+    if not db.use_mongo:
+        return "🗄 <b>Database:</b> SQLite"
+    try:
+        info = await asyncio.wait_for(db.mongo_db.command("dbStats"), timeout=3)
+    except Exception:
+        return "🗄 <b>MongoDB:</b> Storage unavailable"
+    used = info.get("totalSize")
+    if used is None and "storageSize" in info:
+        used = info["storageSize"] + info.get("indexSize", 0)
+    available = None
+    label = "available"
+    # Atlas may omit disk metrics. Only treat a configured DB limit as a quota.
+    limit = os.getenv("MONGO_STORAGE_LIMIT_MB", "").strip()
+    if limit.isdecimal() and int(limit) > 0 and used is not None:
+        available = max(0, int(limit) * 1024**2 - used)
+    elif info.get("fsTotalSize") and info.get("fsUsedSize") is not None:
+        available = max(0, info["fsTotalSize"] - info["fsUsedSize"])
+        label = "disk free"
+    return f"🗄 <b>MongoDB:</b> {_size(used)} used · {_size(available)} {label}"
+
+
+async def _resource_line() -> str:
+    # Prefer the service's cgroup limits over the underlying machine's totals.
+    root = Path("/sys/fs/cgroup")
+    try:
+        memory = int((root / "memory.current").read_text())
+        quota, period = (root / "cpu.max").read_text().split()
+        cores = int(quota) / int(period) if quota != "max" else 1
+        def cpu_seconds():
+            stats = dict(line.split() for line in (root / "cpu.stat").read_text().splitlines())
+            return int(stats["usage_usec"]) / 1_000_000
+        before = cpu_seconds()
+        label = "Render" if os.getenv("RENDER") else "Service"
+    except (OSError, ValueError, KeyError, ZeroDivisionError):
+        label = "Bot"
+        cores = 1
+        cpu_seconds = time.process_time
+        before = cpu_seconds()
+        try:
+            memory = int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, IndexError, ValueError, AttributeError):
+            memory = None
+    start = time.monotonic()
+    await asyncio.sleep(0.25)
+    try:
+        percent = (cpu_seconds() - before) * 100 / ((time.monotonic() - start) * cores)
+        cpu = f"{percent:.1f}%"
+    except (OSError, ValueError, KeyError, ZeroDivisionError):
+        cpu = "N/A"
+    return f"🖥 <b>{label} RAM:</b> {_size(memory)} · <b>CPU:</b> {cpu}"
+
+
+async def render_stats() -> str:
+    s, storage, resources = await asyncio.gather(db.get_stats(), _storage_line(), _resource_line())
+    uptime = format_duration(int(time.time() - runtime.bot_start_time))
+    return (
+        "📊 <b>Live Statistics</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📁 <b>Total Files:</b> {s['files']:,} · <b>Total Users:</b> {s['users']:,}\n"
+        f"💎 <b>VIP Pro:</b> {s['pro']:,} · <b>Banned:</b> {s['banned']:,}\n"
+        f"🔗 <b>Links:</b> {s['links']:,} · <b>Deliveries:</b> {s['downloads']:,}\n\n"
+        f"{storage}\n{resources}\n"
+        f"⏱️ <b>Bot Uptime:</b> {uptime}"
+    )
 
 
 @Client.on_message(filters.command("stats") & filters.private)
 async def cmd_stats(client: Client, msg: Message) -> None:
     if not is_admin(msg.from_user.id):
         return
-    s = await db.get_stats()
-    uptime = format_duration(int(time.time() - runtime.bot_start_time))
-    await msg.reply_text(
-        "📊 <b>Bot Live Statistics</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"👥 <b>Total Users:</b> <code>{s['users']}</code>\n"
-        f"💎 <b>VIP Pro Users:</b> <code>{s['pro']}</code>\n"
-        f"🚫 <b>Banned Users:</b> <code>{s['banned']}</code>\n"
-        f"🔗 <b>Stored Links:</b> <code>{s['links']}</code>\n"
-        f"📥 <b>Total Deliveries:</b> <code>{s['downloads']}</code>\n"
-        f"⏱️ <b>Uptime:</b> <code>{uptime}</code>"
-    )
+    await msg.reply_text(await render_stats())
 
 
 @Client.on_message(filters.command(["broadcast", "pbroadcast"]) & filters.private)

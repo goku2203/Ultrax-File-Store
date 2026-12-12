@@ -27,9 +27,11 @@ from config import Config, DEFAULT_SETTINGS
 from helper.database import db
 from helper.utils import (
     USER_STATES,
+    clear_input_prompts,
     delete_message_ids,
     encode_b64,
     generate_bot_link,
+    get_user_lock,
     is_admin,
     refill_verify_pool,
     reply_temp,
@@ -72,6 +74,31 @@ def html_to_bold_copy(html_text: str) -> str:
     return "\n".join(bold_lines).strip()
 
 
+def layout_menu(in_builder: bool) -> Tuple[str, InlineKeyboardMarkup]:
+    column = db.get_settings().get("template_button_layout") == "column"
+    origin = "builder" if in_builder else "settings"
+    text = (
+        "🎬 <b>Customize Buttons</b>\n\n"
+        "Row Mode places qualities side by side. Column Mode puts each on its own line.\n"
+        "Applies to the builder and posts using the Buttons link style."
+    )
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton(("✅ " if not column else "") + "Row Mode",
+                              callback_data=f"tpl:layout:{origin}:row")],
+        [InlineKeyboardButton(("✅ " if column else "") + "Column Mode",
+                              callback_data=f"tpl:layout:{origin}:column")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="tpl:dashboard" if in_builder else "set:templates")],
+    ])
+
+
+def template_controls(in_builder: bool) -> List[InlineKeyboardButton]:
+    origin = "builder" if in_builder else "settings"
+    return [
+        InlineKeyboardButton("👁 Preview", callback_data=f"tpl:preview:{origin}"),
+        InlineKeyboardButton("🎛 Customize Buttons", callback_data=f"tpl:layout:{origin}"),
+    ]
+
+
 def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
     state = USER_STATES.get(user_id, {})
     data = state.get("data", {})
@@ -106,12 +133,13 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
         lines.append("\n👇 <i>Tap a quality button below, then send file(s) for it!</i>")
 
     buttons = []
+    width = 1 if db.get_settings().get("template_button_layout") == "column" else 3
     row = []
     for q in all_qualities:
         cnt = len(slots.get(q, []))
         prefix = "🟢 " if q == active_q else ("✅ " if cnt else "➕ ")
         row.append(InlineKeyboardButton(f"{prefix}{q}", callback_data=f"tpl:sel:{q}"))
-        if len(row) == 3:
+        if len(row) == width:
             buttons.append(row)
             row = []
     if row:
@@ -123,6 +151,7 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
             InlineKeyboardButton("🖼️ Poster", callback_data="tpl:ask_poster"),
         ]
     )
+    buttons.append(template_controls(in_builder=True))
     buttons.append(
         [
             InlineKeyboardButton("🚀 Generate Post", callback_data="tpl:finish"),
@@ -133,6 +162,7 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
 
 
 async def _start_builder_session(client: Client, chat_id: int, user_id: int) -> None:
+    await clear_input_prompts(client, chat_id, user_id)
     header_tpl = (db.get_settings().get("template_header") or "").strip()
     if header_tpl:
         p = await client.send_message(
@@ -254,26 +284,7 @@ async def _send_post_with_copy_button(
     )
 
 
-async def generate_final_template_post(client: Client, chat_id: int, user_id: int) -> None:
-    state = USER_STATES.pop(user_id, None)
-    if not state:
-        return
-    data = state["data"]
-    cids = list(data.get("cleanup_ids", []))
-    if data.get("dash_msg_id"):
-        cids.append(data["dash_msg_id"])
-    if cids:
-        await delete_message_ids(client, chat_id, cids)
-
-    slots: Dict[str, List[int]] = data.get("slots", {})
-    filled = {q: ids for q, ids in slots.items() if ids}
-    if not filled:
-        m = await client.send_message(chat_id, "⚠️ <b>No files added!</b> Builder closed.")
-        schedule_delete_msgs(client, chat_id, [m.id], 6)
-        return
-
-    settings = db.get_settings()
-    allow_sh = bool(settings.get("auto_shorten_template", True))
+def _render_post(data: dict, settings: dict, built_slots: List[Tuple[str, str]]):
     title = html.escape(data.get("title", "").strip())
 
     header_tpl = (settings.get("template_header") or "").strip()
@@ -281,30 +292,17 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
     footer_tpl = (settings.get("template_footer") or "").strip()
     btn_mode = bool(settings.get("template_button_mode", False))
 
+    width = 1 if settings.get("template_button_layout") == "column" else 2
     rows_text: List[str] = []
     plain_rows_for_copy: List[str] = []
     inline_buttons: List[List[InlineKeyboardButton]] = []
     btn_row: List[InlineKeyboardButton] = []
 
-    async def _build_slot(quality: str, msg_ids: List[int]) -> Tuple[str, str]:
-        if len(msg_ids) == 1:
-            payload = f"get_{encode_b64(str(msg_ids[0]))}"
-            await db.save_link(payload, "single", msg_ids, user_id)
-        else:
-            payload = f"bat_{secrets.token_urlsafe(7).replace('-', '').replace('_', '')[:10]}"
-            await db.save_link(payload, "batch_list", msg_ids, user_id)
-        primary_url, _, _ = await generate_bot_link(payload, allow_direct_shorten=allow_sh)
-        return quality, primary_url
-
-    built_slots = await asyncio.gather(
-        *[_build_slot(q, ids) for q, ids in filled.items()]
-    )
-
     for quality, primary_url in built_slots:
         plain_rows_for_copy.append(f"**{quality} - {primary_url}**")
         if btn_mode:
             btn_row.append(InlineKeyboardButton(f"📥 {quality}", url=primary_url))
-            if len(btn_row) == 2:
+            if len(btn_row) == width:
                 inline_buttons.append(btn_row)
                 btn_row = []
         else:
@@ -317,8 +315,6 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
 
     if btn_row:
         inline_buttons.append(btn_row)
-
-    asyncio.create_task(refill_verify_pool())
 
     parts: List[str] = []
     if header_tpl:
@@ -348,7 +344,71 @@ async def generate_final_template_post(client: Client, chat_id: int, user_id: in
         if rows_text or header_tpl or footer_tpl
         else "\n\n".join(plain_rows_for_copy)
     )
+    return final_text, copy_text_val, inline_buttons
 
+
+async def _preview(client: Client, cb: CallbackQuery, data: dict) -> None:
+    settings = db.get_settings()
+    slots = data.get("slots", {})
+    qualities = [q for q, ids in slots.items() if ids]
+    if not qualities:
+        qualities = list(dict.fromkeys([*settings.get("template_qualities", []), *slots]))
+    if not qualities:
+        await cb.answer("Add a quality first.", show_alert=True)
+        return
+
+    samples = [(q, f"https://example.com/{i}") for i, q in enumerate(qualities, 1)]
+    text, _, rows = _render_post({"title": data.get("title") or "Sample Title"}, settings, samples)
+    rows.append([InlineKeyboardButton("✖ Close Preview", callback_data="tpl:dismiss")])
+    markup = InlineKeyboardMarkup(rows)
+    try:
+        if data.get("poster"):
+            await client.send_photo(cb.message.chat.id, data["poster"], caption=text, reply_markup=markup)
+        else:
+            await client.send_message(cb.message.chat.id, text, reply_markup=markup, disable_web_page_preview=True)
+    except Exception:
+        await cb.answer("Cannot preview. Check the poster and template formatting.", show_alert=True)
+        return
+    await cb.answer("Preview only • Sample links")
+
+
+async def generate_final_template_post(client: Client, chat_id: int, user_id: int) -> None:
+    state = USER_STATES.pop(user_id, None)
+    if not state:
+        return
+    data = state["data"]
+    cids = list(data.get("cleanup_ids", []))
+    if data.get("dash_msg_id"):
+        cids.append(data["dash_msg_id"])
+    if cids:
+        await delete_message_ids(client, chat_id, cids)
+
+    slots: Dict[str, List[int]] = data.get("slots", {})
+    filled = {q: ids for q, ids in slots.items() if ids}
+    if not filled:
+        m = await client.send_message(chat_id, "⚠️ <b>No files added!</b> Builder closed.")
+        schedule_delete_msgs(client, chat_id, [m.id], 6)
+        return
+
+    settings = db.get_settings()
+    allow_sh = bool(settings.get("auto_shorten_template", True))
+
+    async def _build_slot(quality: str, msg_ids: List[int]) -> Tuple[str, str]:
+        if len(msg_ids) == 1:
+            payload = f"get_{encode_b64(str(msg_ids[0]))}"
+            await db.save_link(payload, "single", msg_ids, user_id)
+        else:
+            payload = f"bat_{secrets.token_urlsafe(7).replace('-', '').replace('_', '')[:10]}"
+            await db.save_link(payload, "batch_list", msg_ids, user_id)
+        primary_url, _, _ = await generate_bot_link(payload, allow_direct_shorten=allow_sh)
+        return quality, primary_url
+
+    built_slots = await asyncio.gather(
+        *[_build_slot(q, ids) for q, ids in filled.items()]
+    )
+
+    asyncio.create_task(refill_verify_pool())
+    final_text, copy_text_val, inline_buttons = _render_post(data, settings, built_slots)
     poster = data.get("poster", "")
 
     ready_note = await client.send_message(
@@ -373,11 +433,51 @@ async def template_callbacks(client: Client, cb: CallbackQuery) -> None:
     if not is_admin(user_id):
         await cb.answer("🔒 Admin only!", show_alert=True)
         return
+    async with get_user_lock(user_id):
+        await _template_action(client, cb, user_id)
+
+
+async def _template_action(client: Client, cb: CallbackQuery, user_id: int) -> None:
     data = cb.data
 
     if data == "tpl:start_new":
         await cb.answer()
         await _start_builder_session(client, cb.message.chat.id, user_id)
+        return
+
+    if data == "tpl:dismiss":
+        await safe_delete_msg(cb.message)
+        await cb.answer()
+        return
+
+    if data in ("tpl:layout:settings", "tpl:preview:settings"):
+        if USER_STATES.get(user_id, {}).get("mode") == "edit_setting":
+            await clear_input_prompts(client, cb.message.chat.id, user_id)
+
+    if data.startswith(("tpl:preview:", "tpl:layout:")) or data == "tpl:dashboard":
+        parts = data.split(":")
+        builder = data == "tpl:dashboard" or parts[2] == "builder"
+        state = USER_STATES.get(user_id)
+        if builder and (not state or state["mode"] != "tpl_collect"
+                        or state["data"].get("dash_msg_id") != cb.message.id):
+            await cb.answer("Finish the current input or use /post.", show_alert=True)
+            return
+        if parts[1] == "preview":
+            await _preview(client, cb, state["data"] if builder else {})
+            return
+        if data == "tpl:dashboard":
+            t, kb = build_template_dashboard(user_id)
+        else:
+            if len(parts) == 4 and parts[3] in ("row", "column"):
+                await db.update_setting("template_button_layout", parts[3])
+            t, kb = layout_menu(builder)
+        await safe_edit(cb, t, kb)
+        await cb.answer()
+        return
+
+    active = USER_STATES.get(user_id, {})
+    if not active.get("mode", "").startswith("tpl_") or active["data"].get("dash_msg_id") != cb.message.id:
+        await cb.answer("Session expired. Use /post", show_alert=True)
         return
 
     if data.startswith("tpl:sel:"):

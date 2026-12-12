@@ -298,6 +298,36 @@ async def delete_message_ids(client: Client, chat_id: int, msg_ids: List[int]) -
             pass
 
 
+async def clear_input_prompts(client: Client, chat_id: int, user_id: int) -> None:
+    """Discard prompts when a new interactive session replaces the current one."""
+    state = USER_STATES.pop(user_id, None)
+    if not state:
+        return
+    data = state["data"]
+    ids = list(data.get("cleanup_ids", []))
+    if data.get("prompt_id"):
+        ids.append(data["prompt_id"])
+    if data.get("dash_msg_id"):
+        ids.append(data["dash_msg_id"])
+    if state["mode"].startswith("batch_") and data.get("panel_msg_id"):
+        ids.append(data["panel_msg_id"])
+    if ids:
+        await delete_message_ids(client, chat_id, ids)
+
+
+async def update_input_panel(client: Client, chat_id: int, data: dict, text: str, kb: InlineKeyboardMarkup) -> None:
+    """Refresh the original text or photo panel, replacing it only if necessary."""
+    panel_id = data.get("panel_msg_id")
+    if panel_id and await safe_edit_message(
+        client, chat_id, panel_id, bool(data.get("panel_is_media")), text, kb
+    ):
+        return
+    panel = await client.send_message(chat_id, text, reply_markup=kb)
+    data.update(panel_chat_id=chat_id, panel_msg_id=panel.id, panel_is_media=False)
+    if panel_id:
+        await delete_message_ids(client, chat_id, [panel_id])
+
+
 def schedule_delete_msgs(
     client: Client, chat_id: int, msg_ids: List[int], delay: int = 5
 ) -> None:

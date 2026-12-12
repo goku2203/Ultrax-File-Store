@@ -23,9 +23,10 @@ from helper.utils import (
     USER_STATES,
     VERIFY_PROMPT_MSGS,
     VERIFY_SUCCESS_MSGS,
+    clear_input_prompts,
     clear_tracked_prompts,
-    delete_message_ids,
     format_duration,
+    get_user_lock,
     is_admin,
     reply_temp,
     runtime,
@@ -33,10 +34,13 @@ from helper.utils import (
     safe_edit,
     schedule_delete_msgs,
     send_log,
+    update_input_panel,
     user_replies_allowed,
 )
+from plugins.batch import build_batch_menu
 from plugins.delivery import deliver_payload
 from plugins.pro_users import build_plan_text
+from plugins.settings import _menu_for_field
 from script import Script
 
 logger = logging.getLogger("FileStoreBot.Start")
@@ -85,7 +89,7 @@ def build_start_view(user: User) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
 @Client.on_message(filters.command("start") & filters.private)
 async def cmd_start(client: Client, msg: Message) -> None:
     user = msg.from_user
-    USER_STATES.pop(user.id, None)
+    await clear_input_prompts(client, msg.chat.id, user.id)
 
     if user.id not in KNOWN_USERS_SET:
         KNOWN_USERS_SET.add(user.id)
@@ -261,22 +265,28 @@ async def cmd_ping(client: Client, msg: Message) -> None:
 
 @Client.on_message(filters.command("cancel") & filters.private)
 async def cmd_cancel(client: Client, msg: Message) -> None:
-    if not user_replies_allowed(msg.from_user.id):
+    async with get_user_lock(msg.from_user.id):
+        await _cancel_input(client, msg)
+
+
+async def _cancel_input(client: Client, msg: Message) -> None:
+    state = USER_STATES.get(msg.from_user.id)
+    if not state and not user_replies_allowed(msg.from_user.id):
         return
     settings = db.get_settings()
-    state = USER_STATES.pop(msg.from_user.id, None)
     if state:
-        data = state.get("data", {})
-        cids = list(data.get("cleanup_ids", []))
-        if data.get("prompt_id"):
-            cids.append(data["prompt_id"])
-        if cids:
-            await delete_message_ids(client, msg.chat.id, cids)
+        data = state["data"]
+        if state["mode"].startswith("batch_"):
+            USER_STATES.pop(msg.from_user.id, None)
+            await update_input_panel(client, msg.chat.id, data, *build_batch_menu())
+        else:
+            await clear_input_prompts(client, msg.chat.id, msg.from_user.id)
+            if state["mode"] == "edit_setting" and is_admin(msg.from_user.id):
+                await update_input_panel(client, msg.chat.id, data, *_menu_for_field(data["field"]))
         if settings.get("cancel_msg_enabled", True):
             cancel_txt = settings.get("cancel_msg", Script.CANCEL_MSG_TXT)
-            await reply_temp(client, msg, cancel_txt, delay=5, delete_user_msg=True)
-        else:
-            await safe_delete_msg(msg)
+            await reply_temp(client, msg, cancel_txt, delay=5)
+        await safe_delete_msg(msg)
     else:
         if settings.get("cancel_msg_enabled", True):
             await reply_temp(

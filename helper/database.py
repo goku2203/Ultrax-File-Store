@@ -19,6 +19,41 @@ except ImportError:
 logger = logging.getLogger("FileStoreBot.DB")
 
 
+class _LinkStats:
+    """Count unique channel messages without expanding or double-counting ranges."""
+
+    def __init__(self):
+        self.spans = []
+        self.links = self.downloads = 0
+
+    def add(self, kind, ids, downloads):
+        self.links += 1
+        self.downloads += downloads or 0
+        if kind == "batch_channel_range" and len(ids) == 3:
+            channel, first, last = ids
+        elif kind == "batch_range" and len(ids) == 2:
+            channel = Config.DB_CHANNEL_ID
+            first, last = ids
+        else:
+            self.spans.extend((Config.DB_CHANNEL_ID, mid, mid) for mid in ids)
+            return
+        self.spans.append((channel, min(first, last), max(first, last)))
+
+    def totals(self) -> Dict[str, int]:
+        files = 0
+        previous_channel = end = None
+        self.spans.sort()
+        for channel, first, last in self.spans:
+            if channel != previous_channel or first > end:
+                files += last - first + 1
+                end = last
+            elif last > end:
+                files += last - end
+                end = last
+            previous_channel = channel
+        return {"links": self.links, "downloads": self.downloads, "files": files}
+
+
 class Database:
     def __init__(self) -> None:
         self.use_mongo: bool = bool(Config.MONGO_URI and MOTOR_AVAILABLE)
@@ -533,17 +568,12 @@ class Database:
             users = await self.mongo_db.users.count_documents({})
             pro = await self.mongo_db.users.count_documents({"pro_until": {"$gt": now}})
             banned = await self.mongo_db.users.count_documents({"is_banned": True})
-            links = await self.mongo_db.links.count_documents({})
-            pipeline = [{"$group": {"_id": None, "total": {"$sum": "$downloads"}}}]
-            agg = await self.mongo_db.links.aggregate(pipeline).to_list(length=1)
-            downloads = agg[0]["total"] if agg else 0
-            return {
-                "users": users,
-                "pro": pro,
-                "banned": banned,
-                "links": links,
-                "downloads": downloads,
-            }
+            cursor = self.mongo_db.links.find({}, {"_id": 0, "link_type": 1, "msg_ids": 1, "downloads": 1})
+            counts = _LinkStats()
+            async for row in cursor:
+                counts.add(row["link_type"], row["msg_ids"], row.get("downloads", 0))
+            totals = await asyncio.to_thread(counts.totals)
+            return {"users": users, "pro": pro, "banned": banned, **totals}
         else:
             def _stats():
                 cur = self.sqlite_conn.cursor()
@@ -553,15 +583,12 @@ class Database:
                 pro = cur.fetchone()[0]
                 cur.execute("SELECT COUNT(*) FROM users WHERE is_banned = 1")
                 banned = cur.fetchone()[0]
-                cur.execute("SELECT COUNT(*), COALESCE(SUM(downloads), 0) FROM links")
-                row = cur.fetchone()
-                return {
-                    "users": users,
-                    "pro": pro,
-                    "banned": banned,
-                    "links": row[0],
-                    "downloads": row[1],
-                }
+                cur.execute("SELECT link_type, msg_ids, downloads FROM links")
+                counts = _LinkStats()
+                for kind, ids, downloads in cur:
+                    counts.add(kind, json.loads(ids), downloads)
+                totals = counts.totals()
+                return {"users": users, "pro": pro, "banned": banned, **totals}
 
             async with self._sqlite_lock:
                 return await asyncio.to_thread(_stats)

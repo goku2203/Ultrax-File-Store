@@ -19,14 +19,15 @@ from helper.database import db
 from helper.utils import (
     USER_STATES,
     can_upload,
+    clear_input_prompts,
     create_batch_link,
-    delete_message_ids,
+    get_user_lock,
     is_admin,
     refill_verify_pool,
     reply_temp,
     safe_delete_msg,
     safe_edit,
-    safe_edit_message,
+    update_input_panel,
     send_link_card,
     store_message_in_db_channel,
 )
@@ -55,6 +56,10 @@ def build_batch_menu() -> Tuple[str, InlineKeyboardMarkup]:
     return text, kb
 
 
+def range_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="bat:back")]])
+
+
 def build_upload_panel(count: int) -> Tuple[str, InlineKeyboardMarkup]:
     if count > 0:
         text = (
@@ -76,7 +81,10 @@ def build_upload_panel(count: int) -> Tuple[str, InlineKeyboardMarkup]:
     kb = InlineKeyboardMarkup(
         [
             [InlineKeyboardButton(finish_lbl, callback_data="bat:finish")],
-            [InlineKeyboardButton("❌ Cancel", callback_data="util:close")],
+            [
+                InlineKeyboardButton(Script.BTN_BACK, callback_data="bat:back"),
+                InlineKeyboardButton("❌ Cancel", callback_data="bat:close"),
+            ],
         ]
     )
     return text, kb
@@ -114,6 +122,7 @@ async def extract_channel_and_msg_id(
 async def cmd_batch(client: Client, msg: Message) -> None:
     if not can_upload(msg.from_user.id):
         return
+    await clear_input_prompts(client, msg.chat.id, msg.from_user.id)
     text, kb = build_batch_menu()
     await msg.reply_text(text, reply_markup=kb)
     if db.get_settings().get("temp_msg_auto_delete", True):
@@ -127,7 +136,26 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
         await cb.answer("🔒 Access denied!", show_alert=True)
         return
 
+    async with get_user_lock(user_id):
+        await _batch_action(client, cb, user_id)
+
+
+async def _batch_action(client: Client, cb: CallbackQuery, user_id: int) -> None:
     data = cb.data
+    if data in ("bat:back", "bat:close", "bat:finish"):
+        state = USER_STATES.get(user_id)
+        if (not state or not state["mode"].startswith("batch_")
+                or state["data"].get("panel_msg_id") != cb.message.id):
+            await cb.answer("No active batch session.", show_alert=True)
+            return
+        if data == "bat:close":
+            await clear_input_prompts(client, cb.message.chat.id, user_id)
+            await cb.answer("Cancelled")
+            return
+        if data == "bat:back":
+            USER_STATES.pop(user_id, None)
+            data = "bat:menu"
+
     if data == "bat:menu":
         t, kb = build_batch_menu()
         await safe_edit(cb, t, kb)
@@ -138,17 +166,27 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
         if not is_admin(user_id):
             await cb.answer("🔒 Range batch is Admins only!", show_alert=True)
             return
-        USER_STATES[user_id] = {"mode": "batch_range_1", "data": {"cleanup_ids": []}}
+        await clear_input_prompts(client, cb.message.chat.id, user_id)
+        USER_STATES[user_id] = {
+            "mode": "batch_range_1",
+            "data": {
+                "panel_chat_id": cb.message.chat.id,
+                "panel_msg_id": cb.message.id,
+                "panel_is_media": bool(cb.message.media),
+            },
+        }
         await safe_edit(
             cb,
             "📡 <b>Channel Range Batch — Step 1/2</b>\n\n"
             "Forward the <b>FIRST post</b> OR send its message link from your <b>DB Channel or ANY Private Channel</b> (Bot must be Admin there).\n"
-            "<i>Send /cancel to abort.</i>",
+            "<i>Tap Cancel or send /cancel to abort.</i>",
+            range_keyboard(),
         )
         await cb.answer()
         return
 
     if data == "bat:upload":
+        await clear_input_prompts(client, cb.message.chat.id, user_id)
         t, kb = build_upload_panel(0)
         await safe_edit(cb, t, kb)
         USER_STATES[user_id] = {
@@ -164,19 +202,20 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
         return
 
     if data == "bat:finish":
-        state = USER_STATES.pop(user_id, None)
-        if not state or state.get("mode") != "batch_upload":
+        if state["mode"] != "batch_upload":
             await cb.answer("No active batch session.", show_alert=True)
             return
         ids = state["data"].get("msg_ids", [])
         if not ids:
             await cb.answer("Send at least 1 file first!", show_alert=True)
-            USER_STATES[user_id] = state
             return
         await cb.answer("Generating batch link...")
         _, primary, raw, shortened = await create_batch_link(ids, user_id, is_range=False)
         await send_link_card(cb.message, primary, raw, shortened, label="Batch", count=len(ids))
-        if not state["data"].get("panel_is_media"):
+        USER_STATES.pop(user_id, None)
+        if state["data"].get("panel_is_media"):
+            await safe_edit(cb, *build_batch_menu())
+        else:
             await safe_delete_msg(cb.message)
         asyncio.create_task(refill_verify_pool())
 
@@ -184,7 +223,6 @@ async def batch_callback_handler(client: Client, cb: CallbackQuery) -> None:
 async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
     user_id = msg.from_user.id
     mode = state["mode"]
-    cleanup_ids = state["data"].setdefault("cleanup_ids", [])
 
     if mode == "batch_range_1":
         chat_id, first_id = await extract_channel_and_msg_id(client, msg)
@@ -214,13 +252,14 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
         state["data"]["source_chat_id"] = chat_id
         state["data"]["first_id"] = first_id
         state["mode"] = "batch_range_2"
-        cleanup_ids.append(msg.id)
+        await safe_delete_msg(msg)
         ch_lbl = "DB Channel" if chat_id == Config.DB_CHANNEL_ID else f"Channel <code>{chat_id}</code>"
-        p = await msg.reply_text(
+        await update_input_panel(
+            client, msg.chat.id, state["data"],
             f"✅ First Post ID: <code>{first_id}</code> ({ch_lbl})\n\n"
-            "📡 <b>Step 2/2:</b> Now forward the <b>LAST post</b> or send its link from the <b>same channel</b>."
+            "📡 <b>Step 2/2:</b> Now forward the <b>LAST post</b> or send its link from the <b>same channel</b>.",
+            range_keyboard(),
         )
-        cleanup_ids.append(p.id)
         return
 
     if mode == "batch_range_2":
@@ -245,11 +284,6 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             return
 
         first_id = state["data"]["first_id"]
-        cleanup_ids.append(msg.id)
-        USER_STATES.pop(user_id, None)
-        if db.get_settings().get("temp_msg_auto_delete", True):
-            await delete_message_ids(client, msg.chat.id, cleanup_ids)
-
         count = abs(last_id - first_id) + 1
         if src_chat_id == Config.DB_CHANNEL_ID:
             _, primary, raw, shortened = await create_batch_link(
@@ -265,6 +299,9 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             label = "Private Channel Batch"
 
         await send_link_card(msg, primary, raw, shortened, label=label, count=count)
+        USER_STATES.pop(user_id, None)
+        await safe_delete_msg(msg)
+        await update_input_panel(client, msg.chat.id, state["data"], *build_batch_menu())
         asyncio.create_task(refill_verify_pool())
         return
 
@@ -295,15 +332,4 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
 
         await safe_delete_msg(msg)
 
-        t, kb = build_upload_panel(total)
-        p_chat = state["data"].get("panel_chat_id")
-        p_msg = state["data"].get("panel_msg_id")
-        p_media = bool(state["data"].get("panel_is_media", False))
-        updated = False
-        if p_chat and p_msg:
-            updated = await safe_edit_message(client, p_chat, p_msg, p_media, t, kb)
-        if not updated:
-            new_panel = await client.send_message(msg.chat.id, t, reply_markup=kb)
-            state["data"]["panel_chat_id"] = new_panel.chat.id
-            state["data"]["panel_msg_id"] = new_panel.id
-            state["data"]["panel_is_media"] = False
+        await update_input_panel(client, msg.chat.id, state["data"], *build_upload_panel(total))

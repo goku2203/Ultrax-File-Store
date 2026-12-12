@@ -3,7 +3,6 @@
 import asyncio
 import html
 import logging
-import time
 from typing import Dict, Optional, Tuple
 
 from pyrogram import Client, filters
@@ -27,10 +26,12 @@ from helper.utils import (
     VERIFY_POOL_SIZE,
     VERIFY_PROMPT_MSGS,
     VERIFY_SUCCESS_MSGS,
+    clear_input_prompts,
     clear_verify_pool,
     delete_message_ids,
     format_duration,
     get_log_channel_id,
+    get_user_lock,
     is_admin,
     normalize_fsub_channels,
     refill_verify_pool,
@@ -38,11 +39,13 @@ from helper.utils import (
     runtime,
     safe_delete_msg,
     safe_edit,
-    safe_edit_message,
     schedule_delete_msgs,
     send_log,
     shorten_url,
+    update_input_panel,
 )
+from plugins.admin import render_stats
+from plugins.template import template_controls
 from script import Script
 
 logger = logging.getLogger("FileStoreBot.Settings")
@@ -198,7 +201,7 @@ def render_autodelete_menu() -> Tuple[str, InlineKeyboardMarkup]:
         f"• <b>Delivered Files:</b> {ad} (<code>{format_duration(s['auto_delete_time'])}</code>)\n"
         f"• <b>After-Delete Msg &amp; Retry Btn:</b> {after_st}\n"
         f"• <b>Verify Success Msg:</b> {vd} (<code>{s.get('verify_success_delete_time', 15)}s</code>)\n"
-        f"• <b>Settings Input &amp; Saved Msg:</b> {sd} (<code>{s.get('settings_delete_time', 5)}s</code>)\n"
+        f"• <b>Settings Saved Msg:</b> {sd} (<code>{s.get('settings_delete_time', 5)}s</code>)\n"
         f"• <b>Force-Sub Join Cleanup:</b> {fd}\n"
         f"• <b>Temp / Notice Auto-Clean:</b> {td}"
     )
@@ -375,6 +378,7 @@ def render_templates_menu() -> Tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton(f"Style: {btn_mode}", callback_data="tog:template_button_mode"),
                 InlineKeyboardButton(f"Shorten: {auto_sh}", callback_data="tog:auto_shorten_template"),
             ],
+            template_controls(in_builder=False),
             [InlineKeyboardButton("🚀 Open Post Builder", callback_data="tpl:start_new")],
             [InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")],
         ]
@@ -419,9 +423,10 @@ def render_fsub_menu() -> Tuple[str, InlineKeyboardMarkup]:
     buttons.append(
         [
             InlineKeyboardButton("🖼️ Set FSub Image", callback_data="edit:force_sub_pic"),
-            InlineKeyboardButton("🗑️ Clear FSub Img", callback_data="clear:force_sub_pic"),
+            InlineKeyboardButton("👁 Image Preview", callback_data="fsub:preview"),
         ]
     )
+    buttons.append([InlineKeyboardButton("🗑️ Clear FSub Img", callback_data="clear:force_sub_pic")])
     buttons.append([InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")])
     return "\n".join(lines), InlineKeyboardMarkup(buttons)
 
@@ -541,6 +546,8 @@ def _menu_for_field(field: str) -> Tuple[str, InlineKeyboardMarkup]:
 async def cmd_settings(client: Client, msg: Message) -> None:
     if not is_admin(msg.from_user.id):
         return
+    if USER_STATES.get(msg.from_user.id, {}).get("mode") == "edit_setting":
+        await clear_input_prompts(client, msg.chat.id, msg.from_user.id)
     t, kb = render_settings_home()
     await msg.reply_text(t, reply_markup=kb)
     if db.get_settings().get("settings_auto_delete", True):
@@ -552,27 +559,57 @@ async def cmd_settings(client: Client, msg: Message) -> None:
 )
 async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
     user_id = cb.from_user.id
+    if (cb.data or "").startswith(("edit:", "set:", "util:cancel_edit", "util:close")):
+        async with get_user_lock(user_id):
+            await _settings_action(client, cb, user_id)
+    else:
+        await _settings_action(client, cb, user_id)
+
+
+async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> None:
     data = cb.data or ""
-
+    state = USER_STATES.get(user_id, {})
+    pending = state.get("mode") == "edit_setting"
     if data == "util:close":
-        USER_STATES.pop(user_id, None)
+        if pending and state["data"]["panel_msg_id"] == cb.message.id:
+            await clear_input_prompts(client, cb.message.chat.id, user_id)
         await safe_delete_msg(cb.message)
-        return
-
-    if data == "util:cancel_edit":
-        state = USER_STATES.pop(user_id, None)
-        if state and state.get("data", {}).get("prompt_id"):
-            await delete_message_ids(client, cb.message.chat.id, [state["data"]["prompt_id"]])
-        await safe_delete_msg(cb.message)
-        s = db.get_settings()
-        if s.get("cancel_msg_enabled", True):
-            toast = await cb.message.reply_text(s.get("cancel_msg", Script.CANCEL_MSG_TXT))
-            schedule_delete_msgs(client, toast.chat.id, [toast.id], 4)
-        await cb.answer("Cancelled")
         return
 
     if not is_admin(user_id):
         await cb.answer("🔒 Admin access required!", show_alert=True)
+        return
+
+    if data == "util:cancel_edit":
+        if not pending or state["data"]["prompt_id"] != cb.message.id:
+            await safe_delete_msg(cb.message)
+            await cb.answer("This prompt has expired.")
+            return
+        edit = state["data"]
+        await clear_input_prompts(client, cb.message.chat.id, user_id)
+        await update_input_panel(client, cb.message.chat.id, edit, *_menu_for_field(edit["field"]))
+        s = db.get_settings()
+        if s.get("cancel_msg_enabled", True):
+            toast = await client.send_message(cb.message.chat.id, s.get("cancel_msg", Script.CANCEL_MSG_TXT))
+            schedule_delete_msgs(client, toast.chat.id, [toast.id], 4)
+        await cb.answer("Cancelled")
+        return
+
+    if pending and data.startswith("set:"):
+        await clear_input_prompts(client, cb.message.chat.id, user_id)
+
+    if data == "fsub:preview":
+        picture = db.get_settings().get("force_sub_pic")
+        if not picture:
+            await cb.answer("Set an FSub image first.", show_alert=True)
+            return
+        try:
+            preview = await client.send_photo(cb.message.chat.id, picture)
+        except Exception:
+            await cb.answer("Unable to load the FSub image. Try setting it again.", show_alert=True)
+            return
+        schedule_delete_msgs(client, cb.message.chat.id, [preview.id], 20)
+        await cb.answer("Preview closes in 20 seconds.")
         return
 
     if data == "set:reset_confirm":
@@ -770,6 +807,7 @@ async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
         if field in ("add_admin", "rem_admin") and user_id != Config.OWNER_ID:
             await cb.answer("🔒 Only Owner can manage admins!", show_alert=True)
             return
+        await clear_input_prompts(client, cb.message.chat.id, user_id)
         await cb.answer()
         prompt_kb = InlineKeyboardMarkup(
             [[InlineKeyboardButton("❌ Cancel", callback_data="util:cancel_edit")]]
@@ -817,50 +855,31 @@ async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
 
     if data == "util:stats":
         await cb.answer()
-        stats = await db.get_stats()
-        uptime = format_duration(int(time.time() - runtime.bot_start_time))
         back_kb = InlineKeyboardMarkup(
             [[InlineKeyboardButton(Script.BTN_BACK, callback_data="start:home")]]
         )
-        await safe_edit(
-            cb,
-            "📊 <b>Live Statistics</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"👥 <b>Users:</b> <code>{stats['users']}</code>\n"
-            f"💎 <b>VIP Pro:</b> <code>{stats['pro']}</code> | 🚫 <b>Banned:</b> <code>{stats['banned']}</code>\n"
-            f"🔗 <b>Links:</b> <code>{stats['links']}</code> | 📥 <b>Deliveries:</b> <code>{stats['downloads']}</code>\n"
-            f"⏱️ <b>Uptime:</b> <code>{uptime}</code>",
-            back_kb,
-        )
+        await safe_edit(cb, await render_stats(), back_kb)
 
 
 async def handle_setting_input(client: Client, msg: Message, state_data: dict) -> None:
     user_id = msg.from_user.id
     field = state_data["field"]
     prompt_id = state_data.get("prompt_id")
-    panel_chat_id = state_data.get("panel_chat_id")
-    panel_msg_id = state_data.get("panel_msg_id")
-    panel_is_media = bool(state_data.get("panel_is_media", False))
     text_val = (msg.text or msg.caption or "").strip()
     auto_del = bool(db.get_settings().get("settings_auto_delete", True))
     del_sec = max(2, int(db.get_settings().get("settings_delete_time", 5)))
 
     async def _finish(confirm_txt: str) -> None:
+        current = USER_STATES.get(user_id)
+        if current and current["data"] is not state_data:
+            await delete_message_ids(client, msg.chat.id, [msg.id, prompt_id])
+            return
         USER_STATES.pop(user_id, None)
-        if auto_del:
-            ids_to_del = [msg.id]
-            if prompt_id:
-                ids_to_del.append(prompt_id)
-            await delete_message_ids(client, msg.chat.id, ids_to_del)
-
-        t, kb = _menu_for_field(field)
-        edited = False
-        if panel_chat_id and panel_msg_id:
-            edited = await safe_edit_message(
-                client, panel_chat_id, panel_msg_id, panel_is_media, t, kb
-            )
-        if not edited:
-            await client.send_message(msg.chat.id, t, reply_markup=kb)
+        await asyncio.gather(
+            safe_delete_msg(msg),
+            delete_message_ids(client, msg.chat.id, [prompt_id]),
+        )
+        await update_input_panel(client, msg.chat.id, state_data, *_menu_for_field(field))
 
         toast = await client.send_message(msg.chat.id, confirm_txt)
         if auto_del:
