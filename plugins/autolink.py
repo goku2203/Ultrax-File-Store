@@ -19,6 +19,7 @@ from helper.utils import (
     get_user_lock,
     is_admin,
     refill_verify_pool,
+    reply_input_error,
     reply_temp,
     send_link_card,
     user_replies_allowed,
@@ -58,11 +59,10 @@ async def cmd_genlink(client: Client, msg: Message) -> None:
         return
     target = msg.reply_to_message
     if not target:
-        await reply_temp(
+        await reply_input_error(
             client,
             msg,
             "🔗 Reply to any file/message with <code>/genlink</code> — or send any file directly!",
-            delay=8,
         )
         return
 

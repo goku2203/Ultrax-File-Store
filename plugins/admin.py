@@ -10,7 +10,16 @@ from pyrogram.errors import FloodWait, InputUserDeactivated, UserIsBlocked
 from pyrogram.types import Message
 
 from helper.database import db
-from helper.utils import format_bytes, format_duration, is_admin, reply_temp, runtime, send_log
+from helper.utils import (
+    format_bytes,
+    format_duration,
+    is_admin,
+    reply_input_error,
+    reply_temp,
+    runtime,
+    schedule_confirmation_cleanup,
+    send_log,
+)
 
 
 def _size(value):
@@ -98,7 +107,7 @@ async def cmd_broadcast(client: Client, msg: Message) -> None:
     if not is_admin(msg.from_user.id):
         return
     if not msg.reply_to_message:
-        await reply_temp(
+        await reply_input_error(
             client,
             msg,
             "📢 Reply to any message with <code>/broadcast</code> (or <code>/pbroadcast</code> to auto-pin).",
@@ -165,14 +174,15 @@ async def cmd_ban(client: Client, msg: Message) -> None:
         return
     parts = (msg.text or "").split()
     if len(parts) < 2 or not parts[1].isdigit():
-        await reply_temp(client, msg, "Usage: <code>/ban &lt;user_id&gt;</code>")
+        await reply_input_error(client, msg, "Usage: <code>/ban &lt;user_id&gt;</code>")
         return
     uid = int(parts[1])
     if is_admin(uid):
-        await reply_temp(client, msg, "❌ Cannot ban an admin!")
+        await reply_input_error(client, msg, "❌ Cannot ban an admin!")
         return
     await db.set_ban(uid, True)
-    await msg.reply_text(f"🚫 User <code>{uid}</code> has been banned.")
+    confirmation = await msg.reply_text(f"🚫 User <code>{uid}</code> has been banned.")
+    schedule_confirmation_cleanup(client, confirmation)
     await send_log(client, f"🚫 <b>User Banned:</b> <code>{uid}</code>")
 
 
@@ -182,11 +192,12 @@ async def cmd_unban(client: Client, msg: Message) -> None:
         return
     parts = (msg.text or "").split()
     if len(parts) < 2 or not parts[1].isdigit():
-        await reply_temp(client, msg, "Usage: <code>/unban &lt;user_id&gt;</code>")
+        await reply_input_error(client, msg, "Usage: <code>/unban &lt;user_id&gt;</code>")
         return
     uid = int(parts[1])
     await db.set_ban(uid, False)
-    await msg.reply_text(f"✅ User <code>{uid}</code> has been unbanned.")
+    confirmation = await msg.reply_text(f"✅ User <code>{uid}</code> has been unbanned.")
+    schedule_confirmation_cleanup(client, confirmation)
     await send_log(client, f"✅ <b>User Unbanned:</b> <code>{uid}</code>")
 
 

@@ -35,10 +35,12 @@ from helper.utils import (
     is_admin,
     normalize_fsub_channels,
     refill_verify_pool,
+    reply_input_error,
     reply_temp,
     runtime,
     safe_delete_msg,
     safe_edit,
+    schedule_confirmation_cleanup,
     schedule_delete_msgs,
     send_log,
     shorten_url,
@@ -59,7 +61,7 @@ SHORTENER_MODE_LABELS = {
 EDIT_PROMPTS: Dict[str, str] = {
     "auto_delete_time": "⏲️ Send <b>File Auto-Delete Timer in seconds</b> (e.g. <code>300</code> = 5m, <code>600</code> = 10m):",
     "verify_success_delete_time": "⏲️ Send <b>Verify Success Auto-Delete Timer in seconds</b> (e.g. <code>10</code>, <code>15</code>):",
-    "settings_delete_time": "⏲️ Send <b>Settings Saved Toast Auto-Delete Timer in seconds</b> (e.g. <code>3</code>, <code>5</code>):",
+    "settings_delete_time": "⏲️ Send <b>Confirmation &amp; Input Error Auto-Delete Timer in seconds</b> (e.g. <code>3</code>, <code>5</code>):",
     "auto_delete_msg": "✏️ Send new <b>Auto-Delete Warning Message</b> (use <code>{time}</code>):",
     "after_delete_msg": "✏️ Send new <b>After-Delete Message</b> (HTML allowed):",
     "cancel_msg": "✏️ Send new <b>Custom Cancel Message</b> (shown when /cancel is clicked):",
@@ -201,7 +203,8 @@ def render_autodelete_menu() -> Tuple[str, InlineKeyboardMarkup]:
         f"• <b>Delivered Files:</b> {ad} (<code>{format_duration(s['auto_delete_time'])}</code>)\n"
         f"• <b>After-Delete Msg &amp; Retry Btn:</b> {after_st}\n"
         f"• <b>Verify Success Msg:</b> {vd} (<code>{s.get('verify_success_delete_time', 15)}s</code>)\n"
-        f"• <b>Settings Saved Msg:</b> {sd} (<code>{s.get('settings_delete_time', 5)}s</code>)\n"
+        f"• <b>/settings Command Cleanup:</b> {sd}\n"
+        f"• <b>Confirmations &amp; Input Errors:</b> <code>{s.get('settings_delete_time', 5)}s</code>\n"
         f"• <b>Force-Sub Join Cleanup:</b> {fd}\n"
         f"• <b>Temp / Notice Auto-Clean:</b> {td}"
     )
@@ -220,8 +223,8 @@ def render_autodelete_menu() -> Tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton("⏲️ Verify Timer", callback_data="edit:verify_success_delete_time"),
             ],
             [
-                InlineKeyboardButton(f"Settings Del ({sd})", callback_data="tog:settings_auto_delete"),
-                InlineKeyboardButton("⏲️ Settings Timer", callback_data="edit:settings_delete_time"),
+                InlineKeyboardButton(f"/settings Del ({sd})", callback_data="tog:settings_auto_delete"),
+                InlineKeyboardButton("⏲️ Confirmation Timer", callback_data="edit:settings_delete_time"),
             ],
             [
                 InlineKeyboardButton(f"FSub Auto-Del ({fd})", callback_data="tog:fsub_auto_delete"),
@@ -866,8 +869,6 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
     field = state_data["field"]
     prompt_id = state_data.get("prompt_id")
     text_val = (msg.text or msg.caption or "").strip()
-    auto_del = bool(db.get_settings().get("settings_auto_delete", True))
-    del_sec = max(2, int(db.get_settings().get("settings_delete_time", 5)))
 
     async def _finish(confirm_txt: str) -> None:
         current = USER_STATES.get(user_id)
@@ -882,11 +883,10 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
         await update_input_panel(client, msg.chat.id, state_data, *_menu_for_field(field))
 
         toast = await client.send_message(msg.chat.id, confirm_txt)
-        if auto_del:
-            schedule_delete_msgs(client, msg.chat.id, [toast.id], del_sec)
+        schedule_confirmation_cleanup(client, toast)
 
     async def _invalid(err_txt: str) -> None:
-        await reply_temp(client, msg, err_txt, delay=5, delete_user_msg=auto_del)
+        await reply_input_error(client, msg, err_txt)
 
     try:
         if field in ("start_pic", "force_sub_pic"):
@@ -1001,4 +1001,7 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
         await _finish("✅ <b>Setting saved successfully!</b>")
     except Exception as exc:
         logger.error("Setting update error (%s): %s", field, exc)
-        await _invalid(f"❌ Error: <code>{html.escape(str(exc))}</code>")
+        await reply_temp(
+            client, msg, f"❌ Error: <code>{html.escape(str(exc))}</code>", delay=5,
+            delete_user_msg=bool(db.get_settings().get("settings_auto_delete", True)),
+        )

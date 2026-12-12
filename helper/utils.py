@@ -338,6 +338,19 @@ def schedule_delete_msgs(
     asyncio.create_task(_runner())
 
 
+def schedule_confirmation_cleanup(client: Client, confirmation: Message) -> None:
+    """Clear confirmations and input errors even when general cleanup is off."""
+    delay = max(2, int(db.get_settings().get("settings_delete_time", 5)))
+    schedule_delete_msgs(client, confirmation.chat.id, [confirmation.id], delay)
+
+
+async def reply_input_error(client: Client, msg: Message, text: str) -> None:
+    """Remove the rejected message without clearing the active prompt or menu."""
+    notice = await client.send_message(msg.chat.id, text, disable_web_page_preview=True)
+    schedule_confirmation_cleanup(client, notice)
+    await safe_delete_msg(msg)
+
+
 async def reply_temp(
     client: Client,
     msg: Message,

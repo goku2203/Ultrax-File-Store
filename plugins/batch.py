@@ -24,7 +24,7 @@ from helper.utils import (
     get_user_lock,
     is_admin,
     refill_verify_pool,
-    reply_temp,
+    reply_input_error,
     safe_delete_msg,
     safe_edit,
     update_input_panel,
@@ -227,11 +227,10 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
     if mode == "batch_range_1":
         chat_id, first_id = await extract_channel_and_msg_id(client, msg)
         if not chat_id or not first_id:
-            await reply_temp(
+            await reply_input_error(
                 client,
                 msg,
                 "❌ Forward the <b>FIRST post</b> or send its link (<code>t.me/c/.../id</code>) from DB or Private Channel.",
-                delete_user_msg=True,
             )
             return
 
@@ -240,12 +239,10 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             if not test_msg or test_msg.empty:
                 raise ValueError("Empty or inaccessible")
         except Exception:
-            await reply_temp(
+            await reply_input_error(
                 client,
                 msg,
                 f"❌ Cannot read channel <code>{chat_id}</code>! Make sure I am an <b>Admin</b> in that private channel.",
-                delay=8,
-                delete_user_msg=True,
             )
             return
 
@@ -265,21 +262,19 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
     if mode == "batch_range_2":
         chat_id, last_id = await extract_channel_and_msg_id(client, msg)
         if not chat_id or not last_id:
-            await reply_temp(
+            await reply_input_error(
                 client,
                 msg,
                 "❌ Forward the <b>LAST post</b> or send its link from the same channel.",
-                delete_user_msg=True,
             )
             return
 
         src_chat_id = state["data"]["source_chat_id"]
         if chat_id != src_chat_id:
-            await reply_temp(
+            await reply_input_error(
                 client,
                 msg,
                 f"❌ Both posts must be from the <b>same channel</b> (<code>{src_chat_id}</code>)!",
-                delete_user_msg=True,
             )
             return
 
@@ -317,11 +312,10 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
                         raise ValueError("Not accessible")
                     db_id = await store_message_in_db_channel(client, fetched)
                 except Exception:
-                    await reply_temp(
+                    await reply_input_error(
                         client,
                         msg,
                         "❌ Cannot fetch that private channel link! Add me as Admin there first.",
-                        delete_user_msg=True,
                     )
                     return
         else:

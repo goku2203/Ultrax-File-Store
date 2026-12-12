@@ -34,7 +34,7 @@ from helper.utils import (
     get_user_lock,
     is_admin,
     refill_verify_pool,
-    reply_temp,
+    reply_input_error,
     runtime,
     safe_delete_msg,
     safe_edit,
@@ -549,7 +549,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
     if mode == "tpl_title":
         title = (msg.text or msg.caption or "").strip()
         if not title:
-            await reply_temp(client, msg, "❌ Please send a text title.", delete_user_msg=True)
+            await reply_input_error(client, msg, "❌ Please send a text title.")
             return
         data["title"] = title
         if msg.photo:
@@ -564,7 +564,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
     if mode == "tpl_custom_quality":
         q = (msg.text or "").strip()
         if not q:
-            await reply_temp(client, msg, "❌ Send a valid quality label.", delete_user_msg=True)
+            await reply_input_error(client, msg, "❌ Send a valid quality label.")
             return
         data["active_quality"] = q
         data["slots"].setdefault(q, [])
@@ -581,7 +581,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
         elif msg.text and msg.text.startswith("http"):
             data["poster"] = msg.text.strip()
         else:
-            await reply_temp(client, msg, "❌ Send a Photo or Image URL.", delete_user_msg=True)
+            await reply_input_error(client, msg, "❌ Send a Photo or Image URL.")
             return
         state["mode"] = "tpl_collect"
         cids = data.get("cleanup_ids", []) + [msg.id]
@@ -593,8 +593,8 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
     if mode == "tpl_collect":
         active_q = data.get("active_quality")
         if not active_q:
-            await reply_temp(
-                client, msg, "👆 Tap a quality button (e.g. <b>480p / 720p / 1080p</b>) first!", delete_user_msg=True
+            await reply_input_error(
+                client, msg, "👆 Tap a quality button (e.g. <b>480p / 720p / 1080p</b>) first!"
             )
             return
         db_id = await store_message_in_db_channel(client, msg)

@@ -10,7 +10,9 @@ from helper.utils import (
     format_duration,
     is_admin,
     parse_duration,
+    reply_input_error,
     reply_temp,
+    schedule_confirmation_cleanup,
     send_log,
     user_replies_allowed,
 )
@@ -61,24 +63,24 @@ async def cmd_addpro(client: Client, msg: Message) -> None:
         return
     parts = (msg.text or "").split()
     if len(parts) < 3 or not parts[1].isdigit():
-        await reply_temp(
+        await reply_input_error(
             client,
             msg,
             "💎 <b>Usage:</b> <code>/addpro &lt;user_id&gt; &lt;duration&gt;</code>\n"
             "Examples: <code>/addpro 123456789 7d</code>, <code>1mo</code>, <code>12h</code>, <code>lifetime</code>",
-            delay=10,
         )
         return
 
     uid = int(parts[1])
     secs = parse_duration(parts[2])
     if not secs:
-        await reply_temp(client, msg, "❌ Invalid duration! Use <code>12h</code>, <code>7d</code>, <code>1mo</code>, or <code>lifetime</code>.")
+        await reply_input_error(client, msg, "❌ Invalid duration! Use <code>12h</code>, <code>7d</code>, <code>1mo</code>, or <code>lifetime</code>.")
         return
 
     await db.set_pro(uid, secs)
     dur_lbl = "Lifetime" if secs > 86400 * 365 * 10 else format_duration(secs)
-    await msg.reply_text(f"✅ User <code>{uid}</code> upgraded to <b>VIP Pro</b> for <b>{dur_lbl}</b>!")
+    confirmation = await msg.reply_text(f"✅ User <code>{uid}</code> upgraded to <b>VIP Pro</b> for <b>{dur_lbl}</b>!")
+    schedule_confirmation_cleanup(client, confirmation)
     await send_log(client, f"💎 <b>VIP Pro Added:</b> <code>{uid}</code> ({dur_lbl})")
     try:
         await client.send_message(
@@ -95,11 +97,12 @@ async def cmd_delpro(client: Client, msg: Message) -> None:
         return
     parts = (msg.text or "").split()
     if len(parts) < 2 or not parts[1].isdigit():
-        await reply_temp(client, msg, "Usage: <code>/delpro &lt;user_id&gt;</code>")
+        await reply_input_error(client, msg, "Usage: <code>/delpro &lt;user_id&gt;</code>")
         return
     uid = int(parts[1])
     await db.remove_pro(uid)
-    await msg.reply_text(f"🗑️ Removed VIP Pro from <code>{uid}</code>.")
+    confirmation = await msg.reply_text(f"🗑️ Removed VIP Pro from <code>{uid}</code>.")
+    schedule_confirmation_cleanup(client, confirmation)
 
 
 @Client.on_message(filters.command("prolist") & filters.private)
