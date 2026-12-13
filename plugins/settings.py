@@ -15,6 +15,8 @@ from pyrogram.types import (
 
 from config import Config
 from helper.database import db
+from helper.post_share import save_destination, saved_chats
+from helper.post_templates import PROFILES, audio_labels, profile, setting_key, validate_default
 from helper.utils import (
     ACTIVE_VERIFY_TOKENS,
     FSUB_PROMPT_MSGS,
@@ -83,6 +85,7 @@ EDIT_PROMPTS: Dict[str, str] = {
     "template_header": "✏️ Send new <b>Template Header</b> (use <code>{title}</code>, or send <code>none</code> to clear):",
     "template_row": "✏️ Send new <b>Template Row</b> (use <code>{quality}</code> &amp; <code>{link}</code>):",
     "template_footer": "✏️ Send new <b>Template Footer</b> (or send <code>none</code> to clear):",
+    "add_share_chat": "📤 Send the channel or group ID (e.g. <code>-1001234567890</code>) or forward a post from the channel. The bot must have permission to post.",
     "add_fsub": "📢 Send <b>Channel ID</b> (<code>-100...</code>) OR forward a post from that channel:",
     "log_channel_id": "📋 Send <b>Log Channel ID</b> (<code>-100...</code>), forward a post from it, or send <code>0</code> to disable:",
     "add_admin": "👤 Send numeric <b>User ID</b> to add as Admin:",
@@ -120,6 +123,9 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
             [
                 InlineKeyboardButton("📝 Messages & Pages", callback_data="set:messages"),
                 InlineKeyboardButton("🎬 Templates", callback_data="set:templates"),
+            ],
+            [
+                InlineKeyboardButton("📤 Direct Share (No Forward Tag)", callback_data="set:direct_share"),
             ],
             [
                 InlineKeyboardButton("📢 Force-Sub & Img", callback_data="set:fsub"),
@@ -347,46 +353,99 @@ def render_messages_menu() -> Tuple[str, InlineKeyboardMarkup]:
     return text, kb
 
 
-def render_templates_menu() -> Tuple[str, InlineKeyboardMarkup]:
-    s = db.get_settings()
-    quals = s.get("template_qualities", [])
-    btn_mode = "🔘 Buttons" if s.get("template_button_mode") else "🔗 Hyperlinks"
-    auto_sh = "🟢 ON" if s.get("auto_shorten_template", True) else "🔴 OFF"
-    hdr_val = s.get("template_header") or "Not Set"
-    row_val = s.get("template_row") or "<b>{quality} - {link}</b>"
-    ftr_val = s.get("template_footer") or "Not Set"
+# Use the existing settings editor, persistence and /cancel path for both profiles.
+TEMPLATE_FIELDS = {}
+for kind, module in PROFILES.items():
+    fields = ["add_quality", "rem_quality", "template_audio_full", *module.DEFAULTS]
+    for name in fields:
+        TEMPLATE_FIELDS[setting_key(kind, name)] = (kind, name)
+    for name in ("add_quality", "rem_quality"):
+        EDIT_PROMPTS[setting_key(kind, name)] = EDIT_PROMPTS[name]
+    tokens = "{title} {audio}" + (" {season} {episode} {total_episodes}" if kind == "series" else "")
+    for name in ("header", "row", "footer", "audio_line", "season_line", "episode_line", "episodes_line"):
+        field = "template_" + name
+        if field not in module.DEFAULTS:
+            continue
+        options = tokens + (" {quality} {link}" if name == "row" else "")
+        EDIT_PROMPTS[setting_key(kind, field)] = (
+            f"✏️ Send the <b>{kind.title()} {name.replace('_', ' ')}</b>.\n"
+            f"Available fields: <code>{options}</code>\n"
+            "Use Telegram formatting. Send <code>default</code> to reset"
+            + ("." if name == "row" else " or <code>none</code> to hide.")
+        )
+    for name in ("audio", "season", "episode", "total_episodes"):
+        if "template_" + name in module.DEFAULTS:
+            example = {"audio": "Tamil | Hin | Tel | Eng | Jap", "season": "02", "episode": "03", "total_episodes": "12"}[name]
+            EDIT_PROMPTS[setting_key(kind, "template_" + name)] = (
+                f"Send the default {name.replace('_', ' ')} for {kind} posts, e.g. <code>{example}</code>.\n"
+                "Use <code>auto</code> to detect from tags or <code>none</code> to hide."
+            )
+TEMPLATE_FIELDS["template_header"] = ("movie", "template_header")
 
+
+def render_share_menu() -> Tuple[str, InlineKeyboardMarkup]:
+    chats = saved_chats()
     text = (
-        "🎬 <b>Quality Post Template Settings</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"• <b>Qualities:</b> <code>{html.escape(', '.join(quals))}</code>\n"
-        f"• <b>Link Style:</b> {btn_mode}\n"
-        f"• <b>Auto-Shorten:</b> {auto_sh}\n\n"
-        f"📌 <b>Header:</b> <code>{html.escape(hdr_val)}</code>\n"
-        f"📌 <b>Row:</b> <code>{html.escape(row_val)}</code>\n"
-        f"📌 <b>Footer:</b> <code>{html.escape(ftr_val)}</code>"
+        "📤 <b>Direct Share (No Forward Tag)</b>\n"
+        "Save a destination by ID or by forwarding a channel post. All bot admins can use saved chats.\n"
+        "Choose a chat after generating a post and confirm to send. Give the bot permission to post.\n\n"
+        f"<b>Saved destinations: {len(chats)}</b>"
     )
-    kb = InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("➕ Add Quality", callback_data="edit:add_quality"),
-                InlineKeyboardButton("➖ Remove Quality", callback_data="edit:rem_quality"),
-            ],
-            [
-                InlineKeyboardButton("✏️ Header", callback_data="edit:template_header"),
-                InlineKeyboardButton("✏️ Row", callback_data="edit:template_row"),
-                InlineKeyboardButton("✏️ Footer", callback_data="edit:template_footer"),
-            ],
-            [
-                InlineKeyboardButton(f"Style: {btn_mode}", callback_data="tog:template_button_mode"),
-                InlineKeyboardButton(f"Shorten: {auto_sh}", callback_data="tog:auto_shorten_template"),
-            ],
-            template_controls(in_builder=False),
-            [InlineKeyboardButton("🚀 Open Post Builder", callback_data="tpl:start_new")],
-            [InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")],
-        ]
-    )
-    return text, kb
+    rows = [[InlineKeyboardButton("➕ Add channel / group", callback_data="edit:add_share_chat")]]
+    for item in chats:
+        rows.append([InlineKeyboardButton(
+            f"➖ {item['title'][:32]} · {item['id']}", callback_data=f"set:remove_share:{item['id']}"
+        )])
+    rows.append([InlineKeyboardButton("⬅️ Settings", callback_data="set:home")])
+    return text, InlineKeyboardMarkup(rows)
+
+
+def render_templates_menu(kind="movie") -> Tuple[str, InlineKeyboardMarkup]:
+    s = profile(kind, db.get_settings())
+
+    def control(label, name, action="edit"):
+        return InlineKeyboardButton(label, callback_data=f"{action}:{setting_key(kind, name)}")
+
+    def value(name):
+        text = str(s.get("template_" + name) or "Hidden")
+        if name == "audio" and text not in ("auto", "none"):
+            text = audio_labels(text, s["template_audio_full"])
+        return "<code>" + html.escape(text[:48] + ("…" if len(text) > 48 else "")) + "</code>"
+
+    lines = [
+        f"🎬 <b>{kind.title()} template</b>",
+        "Saved defaults apply to new posts. Edit individual posts in the builder.",
+        "Qualities: " + html.escape(", ".join(s["template_qualities"])[:100]),
+        f"Header: {value('header')}\nRow: {value('row')}\nFooter: {value('footer')}",
+        f"Audio: {value('audio')} • {value('audio_line')}",
+    ]
+    rows = [
+        [InlineKeyboardButton(("✅ " if kind == key else "") + key.title(),
+                              callback_data=f"set:templates:{key}") for key in PROFILES],
+        [control("➕ Quality", "add_quality"), control("➖ Quality", "rem_quality")],
+        [control("Header", "template_header"), control("Row", "template_row"), control("Footer", "template_footer")],
+        [control("🔊 Audio", "template_audio"), control("Audio line", "template_audio_line")],
+        [control("Audio format: " + ("Full names" if s["template_audio_full"] else "Short tags"),
+                 "template_audio_full", "tog")],
+        [InlineKeyboardButton("📤 Direct Share (No Forward Tag)", callback_data="set:direct_share")],
+    ]
+    if kind == "series":
+        lines.extend([f"Season: {value('season')} • {value('season_line')}",
+                      f"Episode: {value('episode')} • {value('episode_line')}",
+                      f"Total episodes: {value('total_episodes')} • {value('episodes_line')}"])
+        rows.extend([
+            [control("📅 Season", "template_season"), control("Season line", "template_season_line")],
+            [control("▶️ Episode", "template_episode"), control("Episode line", "template_episode_line")],
+            [control("🎞 Total episodes", "template_total_episodes"), control("Episodes line", "template_episodes_line")],
+        ])
+    rows.extend([
+        [control("Style: " + ("Buttons" if s["template_button_mode"] else "Links"), "template_button_mode", "tog"),
+         control("Shorten: " + ("ON" if s["auto_shorten_template"] else "OFF"), "auto_shorten_template", "tog")],
+        template_controls(in_builder=False, kind=kind),
+        [InlineKeyboardButton("🚀 Open Post Builder", callback_data="tpl:start_new")],
+        [InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")],
+    ])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
 def render_fsub_menu() -> Tuple[str, InlineKeyboardMarkup]:
@@ -528,14 +587,10 @@ def _menu_for_field(field: str) -> Tuple[str, InlineKeyboardMarkup]:
         return render_autodelete_menu()
     if field in ("shortener_domain", "shortener_api", "verify_expire", "tutorial_url"):
         return render_shortener_menu()
-    if field in (
-        "add_quality",
-        "rem_quality",
-        "template_header",
-        "template_row",
-        "template_footer",
-    ):
-        return render_templates_menu()
+    if field == "add_share_chat":
+        return render_share_menu()
+    if field in TEMPLATE_FIELDS:
+        return render_templates_menu(TEMPLATE_FIELDS[field][0])
     if field in ("add_fsub", "force_sub_pic", "force_sub_text"):
         return render_fsub_menu()
     if field == "maintenance_msg":
@@ -732,12 +787,22 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         await safe_edit(cb, t, kb)
         return
 
+    if data.startswith("set:remove_share:"):
+        target = data.split(":")[-1]
+        chats = [item for item in saved_chats() if str(item["id"]) != target]
+        await db.update_setting("direct_share_chats", chats)
+        await safe_edit(cb, *render_share_menu())
+        return await cb.answer("Destination removed")
+
     nav_map = {
+        "set:direct_share": render_share_menu,
         "set:home": render_settings_home,
         "set:autodelete": render_autodelete_menu,
         "set:shortener": render_shortener_menu,
         "set:messages": render_messages_menu,
         "set:templates": render_templates_menu,
+        "set:templates:movie": render_templates_menu,
+        "set:templates:series": lambda: render_templates_menu("series"),
         "set:fsub": render_fsub_menu,
         "set:users": render_users_menu,
         "set:security": render_security_menu,
@@ -751,7 +816,12 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
     if data.startswith("tog:"):
         key = data.split(":", 1)[1]
         s = db.get_settings()
-        new_val = not bool(s.get(key, False))
+        if key in TEMPLATE_FIELDS:
+            kind, name = TEMPLATE_FIELDS[key]
+            current = profile(kind, s)[name]
+        else:
+            current = s.get(key, False)
+        new_val = not bool(current)
         await db.update_setting(key, new_val)
         await cb.answer(f"Updated: {'ON' if new_val else 'OFF'}")
 
@@ -772,8 +842,8 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
             t, kb = render_shortener_menu()
         elif key in ("use_custom_caption", "cancel_msg_enabled"):
             t, kb = render_messages_menu()
-        elif key in ("template_button_mode", "auto_shorten_template"):
-            t, kb = render_templates_menu()
+        elif key in TEMPLATE_FIELDS:
+            t, kb = render_templates_menu(kind)
         elif key in (
             "user_reply_enabled",
             "protect_content",
@@ -889,6 +959,15 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
         await reply_input_error(client, msg, err_txt)
 
     try:
+        if field == "add_share_chat":
+            if not is_admin(user_id):
+                return await clear_input_prompts(client, msg.chat.id, user_id)
+            try:
+                chat = await save_destination(client, msg)
+            except ValueError as exc:
+                return await _invalid(str(exc))
+            return await _finish(f"✅ Saved <b>{html.escape(chat.title or str(chat.id))}</b> for Direct Share.")
+
         if field in ("start_pic", "force_sub_pic"):
             if msg.photo:
                 await db.update_setting(field, msg.photo.file_id)
@@ -915,23 +994,36 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
             await _finish(f"✅ Timer updated to <b>{format_duration(int(text_val))}</b>!")
             return
 
-        if field in ("add_quality", "rem_quality"):
-            quals = list(db.get_settings().get("template_qualities", []))
-            if field == "add_quality":
-                if text_val and text_val not in quals:
+        if field in TEMPLATE_FIELDS:
+            kind, name = TEMPLATE_FIELDS[field]
+            if name in ("add_quality", "rem_quality"):
+                quals = list(profile(kind, db.get_settings())["template_qualities"])
+                if name == "add_quality":
+                    if not text_val or len(text_val.encode()) > 56 or text_val in quals:
+                        return await _invalid("Send a new quality label of 1–56 bytes.")
                     quals.append(text_val)
-                    await db.update_setting("template_qualities", quals)
-                    await _finish(f"✅ Added quality: <b>{html.escape(text_val)}</b>")
-                else:
-                    await _finish("⚠️ Quality already exists or empty.")
-            else:
-                if text_val in quals:
+                elif text_val in quals:
                     quals.remove(text_val)
-                    await db.update_setting("template_qualities", quals)
-                    await _finish(f"✅ Removed quality: <b>{html.escape(text_val)}</b>")
                 else:
-                    await _finish("❌ Quality not found.")
-            return
+                    return await _invalid("Quality not found. Send its exact label.")
+                await db.update_setting(setting_key(kind, "template_qualities"), quals)
+            elif name in ("template_audio", "template_season", "template_episode", "template_total_episodes"):
+                try:
+                    val = validate_default(name.removeprefix("template_"), text_val)
+                except ValueError as exc:
+                    return await _invalid(str(exc))
+                await db.update_setting(field, val)
+            else:
+                if text_val.lower() == "default":
+                    val = PROFILES[kind].DEFAULTS[name]
+                elif text_val.lower() == "none" and name != "template_row":
+                    val = ""
+                elif not text_val or (name == "template_row" and "{link}" not in text_val):
+                    return await _invalid("Send template text. A link row must include <code>{link}</code>.")
+                else:
+                    val = getattr(msg.text or msg.caption, "html", text_val)
+                await db.update_setting(setting_key(kind, name), val)
+            return await _finish(f"✅ <b>{kind.title()} template saved.</b>")
 
         if field == "add_fsub":
             cid: Optional[int] = None
@@ -989,8 +1081,6 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
 
         if field in ("shortener_domain", "shortener_api", "tutorial_url"):
             val = "" if text_val.lower() == "none" else text_val
-        elif field in ("template_header", "template_footer") and text_val.lower() == "none":
-            val = ""
         else:
             val = msg.text.html if msg.text else text_val
 
