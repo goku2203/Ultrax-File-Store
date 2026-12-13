@@ -35,9 +35,42 @@ def setting_key(kind, field):
     return "movie_template_header" if field == "template_header" else field
 
 
+BUTTON_LABEL = "📥 {quality}"
+DETAIL_LINES = {
+    "audio": "template_audio_line", "season": "template_season_line",
+    "episode": "template_episode_line", "total_episodes": "template_episodes_line",
+}
+FIELD_NAMES = {
+    "audio": "🔊 Audio", "season": "📅 Season", "episode": "▶️ Episode",
+    "total_episodes": "🎞 Total Episodes",
+}
+
+
+def button_label(text, quality):
+    """Plain names keep the download icon. Templates can replace it and position the quality."""
+    if "{quality}" not in text:
+        text = "📥 " + text + " {quality}"
+    return text.replace("{quality}", quality)
+
+
+def enabled_fields(settings):
+    return [name for name, line in DETAIL_LINES.items()
+            if line in settings and settings.get(f"template_{name}_enabled", True)]
+
+
 def profile(kind, saved):
     values = PROFILES[kind].settings(saved)
     values["template_audio_full"] = saved.get(setting_key(kind, "template_audio_full"), False)
+    values["template_button_label"] = saved.get(setting_key(kind, "template_button_label"), BUTTON_LABEL)
+    for field, line in DETAIL_LINES.items():
+        if line not in values:
+            continue
+        key = f"template_{field}_enabled"
+        # Preserve previously hidden fields. Per-post values now live only in the builder.
+        visible = values.get("template_" + field) != "none" and (values[line] or has_placeholder(field, values))
+        values[key] = saved.get(setting_key(kind, key), bool(visible))
+        if values[key] and not values[line]:
+            values[line] = PROFILES[kind].DEFAULTS[line]
     return values
 
 
@@ -57,13 +90,14 @@ def detect_audio(text):
                                     if word in ALIASES and not word.isascii()}
 
 
-def metadata(data):
-    languages = detect_audio(data.get("title", "")) | data.get("languages", set())
+def metadata(data, settings=None):
+    active = enabled_fields(settings) if settings is not None else DETAIL_LINES
+    languages = data.get("languages", set()) or detect_audio(data.get("title", ""))
     values = {"audio": " | ".join(label for label in LANGUAGES if label in languages)}
     if data["kind"] == "series":
         values.update(post_series.detected(data))
         episode = data.get("episode", "auto")
-        if episode not in ("auto", "none") and not values["total_episodes"]:
+        if "episode" in active and episode not in ("auto", "none") and not values["total_episodes"]:
             limits = re.split(r"[-–]", episode)
             values["total_episodes"] = str(int(limits[-1]) - int(limits[0]) + 1)
     for name in values:
@@ -71,7 +105,7 @@ def metadata(data):
         if choice != "auto":
             values[name] = "" if choice == "none" else choice
     values["audio"] = audio_labels(values["audio"], data.get("audio_full", False))
-    return values
+    return {key: value for key, value in values.items() if key in active}
 
 
 def validate_default(name, text):
@@ -92,15 +126,20 @@ def validate_default(name, text):
 
 
 def format_line(template, values):
-    # Only replace supported fields. Never evaluate attribute or index expressions.
-    return re.sub(r"\{(\w+)\}", lambda m: html.escape(values[m[1]]) if m[1] in values
-                  else m[0], template).strip()
+    # Drop dedicated lines for hidden fields, even inside a custom header or footer.
+    def replace(match):
+        name = match[1]
+        if name in DETAIL_LINES or name in values:
+            return html.escape(values.get(name, ""))
+        return match[0]
 
-
-DETAIL_LINES = {
-    "audio": "template_audio_line", "season": "template_season_line",
-    "episode": "template_episode_line", "total_episodes": "template_episodes_line",
-}
+    lines = []
+    for line in template.splitlines():
+        tokens = re.findall(r"\{(\w+)\}", line)
+        if tokens and all(t in DETAIL_LINES and not values.get(t) for t in tokens):
+            continue
+        lines.append(re.sub(r"\{(\w+)\}", replace, line))
+    return "\n".join(lines).strip()
 
 
 def has_placeholder(field, settings):

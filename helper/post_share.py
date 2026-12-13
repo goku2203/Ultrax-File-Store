@@ -1,16 +1,16 @@
 """Private, admin-scoped destination selection for generated posts."""
 
-import html
 import re
 import secrets
+import time
 
 from pyrogram import enums, types, utils
 
 from helper.database import db
-from helper.utils import USER_STATES, clear_input_prompts, is_admin, safe_delete_msg, safe_edit
+from helper.utils import USER_STATES, clear_input_prompts, is_admin, schedule_confirmation_cleanup
 
-# One ready post per admin. Normal bot inputs stay available until Share is tapped.
-_ready = {}
+# Protect against a double tap while the first send is still finishing.
+_last_send = {}
 
 
 SHARE_TYPES = (enums.ChatType.CHANNEL, enums.ChatType.GROUP, enums.ChatType.SUPERGROUP)
@@ -18,6 +18,13 @@ SHARE_TYPES = (enums.ChatType.CHANNEL, enums.ChatType.GROUP, enums.ChatType.SUPE
 
 def saved_chats():
     return db.get_settings().get("direct_share_chats", [])
+
+
+def my_channel():
+    chats = saved_chats()
+    if len(chats) == 1 and "primary" not in chats[0]:
+        return chats[0]["id"]  # Existing single destination from the previous release.
+    return next((item["id"] for item in chats if item.get("primary")), None)
 
 
 async def resolve_chat(client, value):
@@ -44,7 +51,9 @@ async def save_destination(client, msg):
         raise ValueError("Cannot access this channel or group. Add the bot and check the chat ID.") from exc
     # Read after the lookup so a simultaneous save from another admin is retained.
     chats = [item for item in saved_chats() if item["id"] != chat.id]
-    chats.append({"id": chat.id, "title": chat.title or str(chat.id)})
+    primary = my_channel() if chats else chat.id
+    chats = [dict(item, primary=item["id"] == primary) for item in chats]
+    chats.append({"id": chat.id, "title": chat.title or str(chat.id), "primary": chat.id == primary})
     await db.update_setting("direct_share_chats", chats)
     return chat
 
@@ -53,41 +62,21 @@ def button(label, action):
     return types.InlineKeyboardButton(label, callback_data="tpl:share:" + action)
 
 
-def copy_button(text, with_buttons):
-    label = "📋 Copy Post + Links" if with_buttons else "📋 Copy Post"
-    if len(text) <= 256:
-        try:
-            # Pyrofork accepts a string directly. Older clients use the callback below.
-            return types.InlineKeyboardButton(label, copy_text=text)
-        except TypeError:
-            pass
-    return button(label, "copy")
+def result_markup(rows):
+    return types.InlineKeyboardMarkup([
+        *rows,
+        [button("📤 My Channel", "mine")],
+        [button("📤 Share to Channel / Group", "pick")],
+    ])
 
 
-async def offer_share(client, user_id, text, rows, poster, copy_text, native_copy):
-    key = secrets.token_hex(6)
-    controls = []
-    if not native_copy:
-        controls.append([copy_button(copy_text, bool(rows))])
-    for chat in saved_chats():
-        controls.append([button("📤 " + chat["title"][:48], f"saved:{chat['id']}")])
-    controls.extend([[button("📤 Share to channel / group", key)], [button("Done", "done")]])
-    note = ("Copy includes the quality links. Direct Share keeps the buttons."
-            if rows else "Copy the post or share it with its links.")
-    card = await client.send_message(
-        user_id, f"✅ <b>Post ready</b>\n{note}\nDirect Share sends without a forward label.",
-        reply_markup=types.InlineKeyboardMarkup(controls),
-    )
-    _ready[user_id] = dict(key=key, card=card.id, text=text, rows=rows, poster=poster, copy_text=copy_text)
-
-
-async def send_copy_text(client, user_id, text):
-    # Telegram limits copy_text buttons to 256 characters. Longer posts use copyable blocks.
-    while text:
-        end = len(text) if len(text) <= 4000 else (text.rfind("\n", 0, 4000) + 1 or 4000)
-        chunk, text = text[:end], text[end:]
-        await client.send_message(user_id, "<pre>" + html.escape(chunk) + "</pre>",
-                                  disable_web_page_preview=True)
+async def publish(source, target):
+    # Copy the actual tapped result, preserving poster and Telegram entities.
+    # Only URL buttons belong in the destination, never the admin actions.
+    rows = [[b for b in row if b.url] for row in source.reply_markup.inline_keyboard]
+    rows = [row for row in rows if row]
+    markup = types.InlineKeyboardMarkup(rows) if rows else None
+    await source.copy(chat_id=target, reply_markup=markup)
 
 
 def picker(request_id):
@@ -103,75 +92,43 @@ def picker(request_id):
 
 
 async def share_action(client, cb, user_id):
-    action = cb.data.split(":", 2)[2]
-    post = _ready.get(user_id)
-    state = USER_STATES.get(user_id)
-    if not post or cb.message.chat.id != user_id or not is_admin(user_id):
-        return await cb.answer("Post expired. Use /post.", show_alert=True)
+    source = cb.message
+    if not source or source.chat.id != user_id or not is_admin(user_id):
+        return await cb.answer("Open the original result in your private chat.", show_alert=True)
+    rows = getattr(source.reply_markup, "inline_keyboard", [])
+    if (cb.data not in ("tpl:share:mine", "tpl:share:pick")
+            or not any(b.callback_data == cb.data for row in rows for b in row)):
+        return await cb.answer("Use a new Post Builder result.", show_alert=True)
+    if user_id in USER_STATES:
+        return await cb.answer("Finish the current step or use /cancel first.", show_alert=True)
 
-    if cb.message.id == post["card"] and action == "copy":
-        await cb.answer("Tap the code block to copy the post and links.")
-        return await send_copy_text(client, user_id, post["copy_text"])
-
-    if cb.message.id == post["card"] and action.startswith("saved:"):
-        if state:
-            return await cb.answer("Finish the current step or use /cancel first.", show_alert=True)
-        dest = next((item for item in saved_chats() if action == f"saved:{item['id']}"), None)
-        if not dest:
-            return await cb.answer("Destination removed. Choose another chat.", show_alert=True)
+    if cb.data == "tpl:share:mine":
+        target = my_channel()
+        if target is None:
+            return await cb.answer("Choose My Channel in Settings → Templates → Direct Share.", show_alert=True)
+        last = _last_send.get(user_id)
+        if last and last[:2] == (source.id, target) and time.monotonic() - last[2] < 3:
+            return await cb.answer("Already sent.")
         try:
-            chat = await resolve_chat(client, dest["id"])
+            await publish(source, target)
         except Exception:
-            return await cb.answer("Cannot access this chat. Check bot permissions.", show_alert=True)
-        await confirm_destination(client, user_id, post["key"], chat, saved=True)
-        return await cb.answer()
+            return await cb.answer("Send failed. Check the destination and bot permissions.", show_alert=True)
+        _last_send[user_id] = (source.id, target, time.monotonic())
+        return await cb.answer("✅ Sent to My Channel")
 
-    if cb.message.id == post["card"] and action in (post["key"], "done"):
-        if action == "done":
-            if state and state["data"].get("post_key") == post["key"]:
-                await clear_input_prompts(client, user_id, user_id)
-            _ready.pop(user_id)
-            await safe_delete_msg(cb.message)
-            return await cb.answer()
-        if state:
-            return await cb.answer("Finish the current step or use /cancel first.", show_alert=True)
-        request_id = secrets.randbelow(2**30) + 1
-        prompt = ("Choose a channel or group, or send its @username or negative chat ID.\n"
-                  "The bot needs permission to post. You’ll confirm before sending. /cancel")
-        try:
-            sent = await client.send_message(user_id, prompt, reply_markup=picker(request_id))
-        except Exception:
-            sent = await client.send_message(user_id, prompt)
-        USER_STATES[user_id] = {
-            "mode": "tpl_share",
-            "data": {"post_key": post["key"], "request_id": request_id, "prompt_id": sent.id},
-        }
-        return await cb.answer()
-
-    if (not state or state["mode"] != "tpl_confirm" or state["data"]["post_key"] != post["key"]
-            or state["data"]["prompt_id"] != cb.message.id or action not in ("send", "cancel")):
-        return await cb.answer("Selection expired. Use the latest Share button.", show_alert=True)
-    if action == "cancel":
-        await clear_input_prompts(client, user_id, user_id)
-        return await cb.answer("Cancelled")
-
-    target = state["data"]["target"]
-    if state["data"].get("saved") and not any(item["id"] == target for item in saved_chats()):
-        await clear_input_prompts(client, user_id, user_id)
-        return await cb.answer("Destination removed. Choose another chat.", show_alert=True)
-    markup = types.InlineKeyboardMarkup(post["rows"]) if post["rows"] else None
-    await cb.answer("Sending…")
-    # Send the exact rendered message once. Forwarding would expose the source.
+    request_id = secrets.randbelow(2**30) + 1
+    prompt = ("📤 Choose a channel or group. The post goes there immediately.\n"
+              "Or send its @username or chat ID, e.g. <code>-1001234567890</code>.\n"
+              "Use /cancel to go back.")
     try:
-        if post["poster"]:
-            await client.send_photo(target, post["poster"], caption=post["text"], reply_markup=markup)
-        else:
-            await client.send_message(target, post["text"], reply_markup=markup, disable_web_page_preview=True)
+        sent = await client.send_message(user_id, prompt, reply_markup=picker(request_id))
     except Exception:
-        await client.send_message(user_id, "Could not confirm delivery. Check the chat and bot permissions before retrying.")
-        return
-    USER_STATES.pop(user_id)
-    await safe_edit(cb, f"✅ Sent to <code>{target}</code>")
+        sent = await client.send_message(user_id, prompt)
+    USER_STATES[user_id] = {
+        "mode": "tpl_share",
+        "data": {"source": source, "request_id": request_id, "prompt_id": sent.id},
+    }
+    await cb.answer()
 
 
 async def choose_destination(client, msg, data):
@@ -194,17 +151,12 @@ async def choose_destination(client, msg, data):
         chat = await resolve_chat(client, value)
     except Exception:
         return await client.send_message(user_id, "Cannot access that channel or group. Add the bot or try another chat.")
-    await client.send_message(user_id, "Destination selected.", reply_markup=types.ReplyKeyboardRemove())
-    await confirm_destination(client, user_id, data["post_key"], chat)
-
-
-async def confirm_destination(client, user_id, post_key, chat, saved=False):
-    menu = types.InlineKeyboardMarkup([[button("📤 Send", "send"), button("Cancel", "cancel")]])
-    confirm = await client.send_message(
-        user_id, f"Send this post to <b>{html.escape(chat.title or '')}</b> (<code>{chat.id}</code>)?",
-        reply_markup=menu,
-    )
     await clear_input_prompts(client, user_id, user_id)
-    USER_STATES[user_id] = {"mode": "tpl_confirm", "data": {
-        "target": chat.id, "post_key": post_key, "prompt_id": confirm.id, "saved": saved,
-    }}
+    try:
+        await publish(data["source"], chat.id)
+    except Exception:
+        status = "Send failed. Check the destination and bot permissions."
+    else:
+        status = "✅ Post sent."
+    note = await client.send_message(user_id, status, reply_markup=types.ReplyKeyboardRemove())
+    schedule_confirmation_cleanup(client, note)

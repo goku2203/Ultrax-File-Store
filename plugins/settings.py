@@ -3,6 +3,7 @@
 import asyncio
 import html
 import logging
+import re
 from typing import Dict, Optional, Tuple
 
 from pyrogram import Client, filters
@@ -15,8 +16,10 @@ from pyrogram.types import (
 
 from config import Config
 from helper.database import db
-from helper.post_share import save_destination, saved_chats
-from helper.post_templates import PROFILES, audio_labels, profile, setting_key, validate_default
+from helper.post_share import my_channel, save_destination, saved_chats
+from helper.post_templates import (
+    BUTTON_LABEL, DETAIL_LINES, FIELD_NAMES, PROFILES, button_label, format_line, profile, setting_key,
+)
 from helper.utils import (
     ACTIVE_VERIFY_TOKENS,
     FSUB_PROMPT_MSGS,
@@ -82,10 +85,11 @@ EDIT_PROMPTS: Dict[str, str] = {
     "custom_caption": "✏️ Send new <b>Custom Caption</b> (<code>{filename}</code>, <code>{filesize}</code>, <code>{caption}</code>):",
     "add_quality": "➕ Send new <b>Quality Label</b> (e.g. <code>4K</code>, <code>HDRip</code>):",
     "rem_quality": "➖ Send exact <b>Quality Label</b> to remove (e.g. <code>480p</code>):",
-    "template_header": "✏️ Send new <b>Template Header</b> (use <code>{title}</code>, or send <code>none</code> to clear):",
-    "template_row": "✏️ Send new <b>Template Row</b> (use <code>{quality}</code> &amp; <code>{link}</code>):",
-    "template_footer": "✏️ Send new <b>Template Footer</b> (or send <code>none</code> to clear):",
-    "add_share_chat": "📤 Send the channel or group ID (e.g. <code>-1001234567890</code>) or forward a post from the channel. The bot must have permission to post.",
+    "add_share_chat": (
+        "📤 <b>Direct Share</b>\nSend a chat ID, e.g. <code>-1001234567890</code>, "
+        "or forward an original channel post here.\n"
+        "The first saved chat becomes My Channel. Give the bot permission to post there."
+    ),
     "add_fsub": "📢 Send <b>Channel ID</b> (<code>-100...</code>) OR forward a post from that channel:",
     "log_channel_id": "📋 Send <b>Log Channel ID</b> (<code>-100...</code>), forward a post from it, or send <code>0</code> to disable:",
     "add_admin": "👤 Send numeric <b>User ID</b> to add as Admin:",
@@ -123,9 +127,6 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
             [
                 InlineKeyboardButton("📝 Messages & Pages", callback_data="set:messages"),
                 InlineKeyboardButton("🎬 Templates", callback_data="set:templates"),
-            ],
-            [
-                InlineKeyboardButton("📤 Direct Share (No Forward Tag)", callback_data="set:direct_share"),
             ],
             [
                 InlineKeyboardButton("📢 Force-Sub & Img", callback_data="set:fsub"),
@@ -353,95 +354,131 @@ def render_messages_menu() -> Tuple[str, InlineKeyboardMarkup]:
     return text, kb
 
 
-# Use the existing settings editor, persistence and /cancel path for both profiles.
+# Field values are entered in the builder. Templates only control visibility and formatting.
 TEMPLATE_FIELDS = {}
+LINE_FIELDS = {line: field for field, line in DETAIL_LINES.items()}
+EXAMPLES = {
+    "template_header": ("🎬 {title}", "🎬 Tomb Raider"),
+    "template_footer": ("Watch more on @MyChannel", "Watch more on @MyChannel"),
+    "template_row": ("🔗 {quality} • {link}", "🔗 480p • https://t.me/example"),
+    "template_audio_line": ("🔊 Audio : {audio}", "🔊 Audio : Tamil | Eng"),
+    "template_season_line": ("📅 Season : {season}", "📅 Season : 02"),
+    "template_episode_line": ("▶️ Episode : {episode}", "▶️ Episode : 01-08"),
+    "template_episodes_line": ("🎞 Total Episodes : {total_episodes}", "🎞 Total Episodes : 8"),
+}
 for kind, module in PROFILES.items():
-    fields = ["add_quality", "rem_quality", "template_audio_full", *module.DEFAULTS]
-    for name in fields:
-        TEMPLATE_FIELDS[setting_key(kind, name)] = (kind, name)
     for name in ("add_quality", "rem_quality"):
         EDIT_PROMPTS[setting_key(kind, name)] = EDIT_PROMPTS[name]
+        TEMPLATE_FIELDS[setting_key(kind, name)] = (kind, name)
+    for name in ("template_button_mode", "auto_shorten_template", "template_button_label"):
+        TEMPLATE_FIELDS[setting_key(kind, name)] = (kind, name)
+    EDIT_PROMPTS[setting_key(kind, "template_button_label")] = (
+        "📥 <b>Download button name</b>\nOnly used in Buttons mode.\n\n"
+        "Type <code>Download Link</code> → 📥 Download Link 480p\n"
+        "Type <code>⬇️ Get {quality}</code> → ⬇️ Get 480p\n"
+        "Type <code>{quality}</code> → 480p\n"
+        "<code>default</code> restores 📥 480p. Each quality keeps its own link."
+    )
     tokens = "{title} {audio}" + (" {season} {episode} {total_episodes}" if kind == "series" else "")
-    for name in ("header", "row", "footer", "audio_line", "season_line", "episode_line", "episodes_line"):
-        field = "template_" + name
-        if field not in module.DEFAULTS:
+    for name, (example, output) in EXAMPLES.items():
+        if name not in module.DEFAULTS:
             continue
-        options = tokens + (" {quality} {link}" if name == "row" else "")
-        EDIT_PROMPTS[setting_key(kind, field)] = (
-            f"✏️ Send the <b>{kind.title()} {name.replace('_', ' ')}</b>.\n"
-            f"Available fields: <code>{options}</code>\n"
-            "Use Telegram formatting. Send <code>default</code> to reset"
-            + ("." if name == "row" else " or <code>none</code> to hide.")
+        key = setting_key(kind, name)
+        TEMPLATE_FIELDS[key] = (kind, name)
+        label = name.removeprefix("template_").replace("_", " ")
+        if name in LINE_FIELDS:
+            field = LINE_FIELDS[name]
+            label = field.replace("_", " ") + " line"
+            toggle = f"template_{field}_enabled"
+            TEMPLATE_FIELDS[setting_key(kind, toggle)] = (kind, toggle)
+        options = tokens + (" {quality} {link}" if name == "template_row" else "")
+        hint = ("Include <code>{link}</code> for every quality." if name == "template_row"
+                else "Send <code>none</code> to hide this line.")
+        EDIT_PROMPTS[key] = (
+            f"✏️ <b>{kind.title()} {label}</b>\n\n"
+            f"<b>Custom</b> — send <code>{example}</code>\n"
+            f"<b>Result</b> — {output}\n\n"
+            "<code>auto</code> or <code>default</code> restores the standard format.\n"
+            f"{hint}\nAvailable fields: <code>{options}</code>"
         )
-    for name in ("audio", "season", "episode", "total_episodes"):
-        if "template_" + name in module.DEFAULTS:
-            example = {"audio": "Tamil | Hin | Tel | Eng | Jap", "season": "02", "episode": "03", "total_episodes": "12"}[name]
-            EDIT_PROMPTS[setting_key(kind, "template_" + name)] = (
-                f"Send the default {name.replace('_', ' ')} for {kind} posts, e.g. <code>{example}</code>.\n"
-                "Use <code>auto</code> to detect from tags or <code>none</code> to hide."
-            )
 TEMPLATE_FIELDS["template_header"] = ("movie", "template_header")
+EDIT_PROMPTS["template_header"] = EDIT_PROMPTS["movie_template_header"]
 
 
 def render_share_menu() -> Tuple[str, InlineKeyboardMarkup]:
     chats = saved_chats()
+    primary = my_channel()
     text = (
-        "📤 <b>Direct Share (No Forward Tag)</b>\n"
-        "Save a destination by ID or by forwarding a channel post. All bot admins can use saved chats.\n"
-        "Choose a chat after generating a post and confirm to send. Give the bot permission to post.\n\n"
-        f"<b>Saved destinations: {len(chats)}</b>"
+        "📤 <b>Direct Share</b>\n"
+        "Add a chat by ID or forward a channel post. Tap a saved chat to mark it ✅ My Channel.\n"
+        "My Channel sends immediately to the selected chat. Share to Channel / Group sends as soon as you choose a chat.\n"
+        "These settings apply to all bot admins. Use Remove to forget a chat."
     )
     rows = [[InlineKeyboardButton("➕ Add channel / group", callback_data="edit:add_share_chat")]]
     for item in chats:
-        rows.append([InlineKeyboardButton(
-            f"➖ {item['title'][:32]} · {item['id']}", callback_data=f"set:remove_share:{item['id']}"
-        )])
-    rows.append([InlineKeyboardButton("⬅️ Settings", callback_data="set:home")])
+        mark = "✅ " if item["id"] == primary else ""
+        rows.append([
+            InlineKeyboardButton(f"{mark}{item['title'][:30]} · {item['id']}",
+                                 callback_data=f"set:my_channel:{item['id']}"),
+            InlineKeyboardButton("➖ Remove", callback_data=f"set:remove_share:{item['id']}"),
+        ])
+    rows.append([InlineKeyboardButton("⬅️ Templates", callback_data="set:templates")])
     return text, InlineKeyboardMarkup(rows)
 
 
 def render_templates_menu(kind="movie") -> Tuple[str, InlineKeyboardMarkup]:
-    s = profile(kind, db.get_settings())
+    settings = profile(kind, db.get_settings())
 
     def control(label, name, action="edit"):
         return InlineKeyboardButton(label, callback_data=f"{action}:{setting_key(kind, name)}")
 
-    def value(name):
-        text = str(s.get("template_" + name) or "Hidden")
-        if name == "audio" and text not in ("auto", "none"):
-            text = audio_labels(text, s["template_audio_full"])
-        return "<code>" + html.escape(text[:48] + ("…" if len(text) > 48 else "")) + "</code>"
+    def sample(name):
+        fields = {"title": "Tomb Raider", "quality": "480p", "link": "https://t.me/example"}
+        for key, sample_value in (("audio", "Tamil | Eng"), ("season", "01"),
+                                  ("episode", "01-08"), ("total_episodes", "8")):
+            if settings.get(f"template_{key}_enabled"):
+                fields[key] = sample_value
+        text = format_line(settings[name], fields)
+        value = html.unescape(re.sub(r"<[^>]*>", "", text)) or "Hidden"
+        return "<code>" + html.escape(value[:44] + ("…" if len(value) > 44 else "")) + "</code>"
 
     lines = [
         f"🎬 <b>{kind.title()} template</b>",
-        "Saved defaults apply to new posts. Edit individual posts in the builder.",
-        "Qualities: " + html.escape(", ".join(s["template_qualities"])[:100]),
-        f"Header: {value('header')}\nRow: {value('row')}\nFooter: {value('footer')}",
-        f"Audio: {value('audio')} • {value('audio_line')}",
+        "ON shows the field in Post Builder. OFF hides it from the builder and post.",
+        "Use Line to change the format. Enter actual values in Post Builder.",
+        "Tap Style to switch between links and buttons. Shorten uses the configured URL shortener.",
+        "Qualities: " + html.escape(", ".join(settings["template_qualities"])[:80]),
+        "<b>Example</b>",
+        f"Header: {sample('template_header')}\nFooter: {sample('template_footer')}",
     ]
     rows = [
         [InlineKeyboardButton(("✅ " if kind == key else "") + key.title(),
                               callback_data=f"set:templates:{key}") for key in PROFILES],
         [control("➕ Quality", "add_quality"), control("➖ Quality", "rem_quality")],
-        [control("Header", "template_header"), control("Row", "template_row"), control("Footer", "template_footer")],
-        [control("🔊 Audio", "template_audio"), control("Audio line", "template_audio_line")],
-        [control("Audio format: " + ("Full names" if s["template_audio_full"] else "Short tags"),
-                 "template_audio_full", "tog")],
-        [InlineKeyboardButton("📤 Direct Share (No Forward Tag)", callback_data="set:direct_share")],
+        [control("Header", "template_header"), control("Footer", "template_footer")],
     ]
-    if kind == "series":
-        lines.extend([f"Season: {value('season')} • {value('season_line')}",
-                      f"Episode: {value('episode')} • {value('episode_line')}",
-                      f"Total episodes: {value('total_episodes')} • {value('episodes_line')}"])
-        rows.extend([
-            [control("📅 Season", "template_season"), control("Season line", "template_season_line")],
-            [control("▶️ Episode", "template_episode"), control("Episode line", "template_episode_line")],
-            [control("🎞 Total episodes", "template_total_episodes"), control("Episodes line", "template_episodes_line")],
-        ])
+    for field, line in DETAIL_LINES.items():
+        if line not in settings:
+            continue
+        toggle = f"template_{field}_enabled"
+        enabled = settings[toggle]
+        row = [control(FIELD_NAMES[field] + (" · ON" if enabled else " · OFF"), toggle, "tog")]
+        if enabled:
+            row.append(control(field.replace("_", " ").capitalize() + " line", line))
+            lines.append(sample(line))
+        rows.append(row)
+    if settings["template_button_mode"]:
+        label = button_label(settings["template_button_label"], "480p")
+        lines.append(f"Example button: <code>{html.escape(label)}</code>")
+        rows.append([control("📥 Download button name", "template_button_label")])
+    else:
+        lines.append(f"Link row: {sample('template_row')}")
+        rows.append([control("🔗 Link row", "template_row")])
     rows.extend([
-        [control("Style: " + ("Buttons" if s["template_button_mode"] else "Links"), "template_button_mode", "tog"),
-         control("Shorten: " + ("ON" if s["auto_shorten_template"] else "OFF"), "auto_shorten_template", "tog")],
+        [control("Style: " + ("Buttons" if settings["template_button_mode"] else "Links"), "template_button_mode", "tog"),
+         control("Shorten: " + ("ON" if settings["auto_shorten_template"] else "OFF"), "auto_shorten_template", "tog")],
         template_controls(in_builder=False, kind=kind),
+        [InlineKeyboardButton("📤 Direct Share", callback_data="set:direct_share")],
         [InlineKeyboardButton("🚀 Open Post Builder", callback_data="tpl:start_new")],
         [InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")],
     ])
@@ -787,6 +824,15 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         await safe_edit(cb, t, kb)
         return
 
+    if data.startswith("set:my_channel:"):
+        target = data.split(":")[-1]
+        if not any(str(chat["id"]) == target for chat in saved_chats()):
+            return await cb.answer("This destination has been removed.", show_alert=True)
+        chats = [dict(chat, primary=str(chat["id"]) == target) for chat in saved_chats()]
+        await db.update_setting("direct_share_chats", chats)
+        await safe_edit(cb, *render_share_menu())
+        return await cb.answer("My Channel updated")
+
     if data.startswith("set:remove_share:"):
         target = data.split(":")[-1]
         chats = [item for item in saved_chats() if str(item["id"]) != target]
@@ -877,6 +923,9 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
 
     if data.startswith("edit:"):
         field = data.split(":", 1)[1]
+        if field in ("template_audio", "series_template_audio", "series_template_season",
+                     "series_template_episode", "series_template_total_episodes"):
+            return await cb.answer("Set this value in Post Builder.", show_alert=True)
         if field in ("add_admin", "rem_admin") and user_id != Config.OWNER_ID:
             await cb.answer("🔒 Only Owner can manage admins!", show_alert=True)
             return
@@ -1007,22 +1056,29 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
                 else:
                     return await _invalid("Quality not found. Send its exact label.")
                 await db.update_setting(setting_key(kind, "template_qualities"), quals)
-            elif name in ("template_audio", "template_season", "template_episode", "template_total_episodes"):
-                try:
-                    val = validate_default(name.removeprefix("template_"), text_val)
-                except ValueError as exc:
-                    return await _invalid(str(exc))
+            elif name == "template_button_label":
+                val = BUTTON_LABEL if text_val.lower() in ("auto", "default") else text_val
+                remainder = val.replace("{quality}", "")
+                if (not val or len(val) > 48 or "\n" in val or text_val.lower() == "none"
+                        or "{" in remainder or "}" in remainder or val.count("{quality}") > 1):
+                    return await _invalid("Send one short label, e.g. <code>⬇️ Download {quality}</code> or <code>default</code>.")
                 await db.update_setting(field, val)
-            else:
-                if text_val.lower() == "default":
+            elif name in EXAMPLES:
+                if text_val.lower() in ("auto", "default"):
                     val = PROFILES[kind].DEFAULTS[name]
                 elif text_val.lower() == "none" and name != "template_row":
                     val = ""
                 elif not text_val or (name == "template_row" and "{link}" not in text_val):
-                    return await _invalid("Send template text. A link row must include <code>{link}</code>.")
+                    return await _invalid("Example: <code>🔗 {quality} - {link}</code>. A link row needs <code>{link}</code>.")
                 else:
                     val = getattr(msg.text or msg.caption, "html", text_val)
-                await db.update_setting(setting_key(kind, name), val)
+                if name in LINE_FIELDS:
+                    toggle = f"template_{LINE_FIELDS[name]}_enabled"
+                    await db.update_setting(setting_key(kind, toggle), bool(val))
+                if val or name not in LINE_FIELDS:
+                    await db.update_setting(setting_key(kind, name), val)
+            else:
+                return await _invalid("Use the toggle in Templates.")
             return await _finish(f"✅ <b>{kind.title()} template saved.</b>")
 
         if field == "add_fsub":
