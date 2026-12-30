@@ -16,6 +16,7 @@ from pyrogram.types import (
 )
 
 from config import DEFAULT_SETTINGS
+from plugins import automatic
 from helper.database import db
 from helper.post_share import choose_destination, result_markup, share_action
 from helper.post_templates import (
@@ -178,6 +179,9 @@ def edit_menu(data):
 
 
 async def _start_builder_session(client: Client, chat_id: int, user_id: int) -> None:
+    if (db.get_settings().get("automatic_mode")
+            or USER_STATES.get(user_id, {}).get("mode") == "automatic"):
+        return await automatic.open_post(client, user_id)
     await clear_input_prompts(client, chat_id, user_id)
     menu = InlineKeyboardMarkup([
         [InlineKeyboardButton("🎬 Movie", callback_data="tpl:kind:movie"),

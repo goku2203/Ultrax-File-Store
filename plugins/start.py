@@ -89,7 +89,9 @@ def build_start_view(user: User) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
 @Client.on_message(filters.command("start") & filters.private)
 async def cmd_start(client: Client, msg: Message) -> None:
     user = msg.from_user
-    await clear_input_prompts(client, msg.chat.id, user.id)
+    # A real download link opened from the preview must preserve the draft.
+    if USER_STATES.get(user.id, {}).get("mode") != "automatic":
+        await clear_input_prompts(client, msg.chat.id, user.id)
 
     if user.id not in KNOWN_USERS_SET:
         KNOWN_USERS_SET.add(user.id)

@@ -7,7 +7,9 @@ from helper import post_movie, post_series
 
 PROFILES = {"movie": post_movie, "series": post_series}
 LANGUAGES = {
-    "Tamil": "tamil tam ta தமிழ்", "Hin": "hindi hin hi हिन्दी हिंदी",
+    # Recognize the native spelling in filenames and display the English name.
+    "Tamil": "tamil tam ta \u0ba4\u0bae\u0bbf\u0bb4\u0bcd",
+    "Hin": "hindi hin hi हिन्दी हिंदी",
     "Tel": "telugu tel te తెలుగు", "Eng": "english eng en",
     "Jap": "japanese jap jpn ja 日本語", "Mal": "malayalam mal ml മലയാളം",
     "Kan": "kannada kan kn ಕನ್ನಡ", "Kor": "korean kor ko",

@@ -170,6 +170,20 @@ Add a banner image to the Force-Sub prompt — works with Join-Request FSub and 
 
 ---
 
+## Automatic posts
+
+[How to set up and use automatic posts](AUTOMATIC.md)
+
+1. In the bot’s private chat open **/settings → My Channel** and save a destination ID. Give the bot posting rights in both the storage and destination channels.
+2. Choose **/settings → Post mode → Automatic**. Manual is the default. Admins can send videos or documents directly, or open **/post**. Use one title per draft.
+3. Send up to 100 files in any order. Filenames such as `Sky (2025) S01E03 Tam+Eng 720p.mkv` and `Sky 1080p Part 2.mkv` provide tags. Each quality gets one download link with files sorted by season, episode and part. The preview updates after a two-second pause. Use **Files** to correct unrecognized tags.
+4. **Customize** lets you change this post’s fields, emoji tags, bold style, download labels, layout and output format. Set defaults for future drafts in **Post mode**. Use **Add image** for a photo or direct HTTPS image URL.
+5. **Done** creates a private result. **My Channel** immediately sends the post to the selected destination. **/post** refreshes the current preview. **/cancel** discards the draft. Preview links are real and stored files remain available after cancellation.
+
+The Render setup uses one free web service. Set `MONGO_URI` to keep your settings and links when you deploy an update. Use **/stats** to check the database. Render Free may erase local SQLite data on restart. A restart also clears open drafts. If the service is asleep, open **/health** to wake it up. Hosting limits still apply.
+
+Run the offline integration tests with `python -m unittest discover -s tests -v`.
+
 ## 🚀 Deploy
 
 ### ☁️ Render (Web Service)
@@ -178,7 +192,7 @@ Add a banner image to the Force-Sub prompt — works with Join-Request FSub and 
 2. On [Render](https://render.com) choose **New → Blueprint** (uses the included `render.yaml`) **or** create a **Web Service** manually.
 3. Manual setup → **Build Command:** `pip install -r requirements.txt`
 4. Manual setup → **Start Command:** `python3 bot.py`
-5. Python version is already pinned to **3.11.11** (`.python-version`).
+5. The Blueprint sets Python **3.11.11** in `render.yaml`.
 6. Add the [environment variables](#-environment-variables).
 7. Send `/settings` to your bot and customize everything live! 🎉
 
@@ -197,7 +211,7 @@ docker run -d --env-file .env -p 8080:8080 ultrafilestorebot
 git clone https://github.com/<your-username>/UltraFileStoreBot-Pro
 cd UltraFileStoreBot-Pro
 pip install -r requirements.txt
-cp .env.example .env      # then fill in your values
+# Set the required environment variables or save them in a local .env file.
 python3 bot.py
 ```
 

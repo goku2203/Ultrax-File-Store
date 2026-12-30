@@ -51,6 +51,7 @@ from helper.utils import (
     shorten_url,
     update_input_panel,
 )
+from plugins import automatic
 from plugins.admin import render_stats
 from plugins.template import template_controls
 from script import Script
@@ -64,6 +65,7 @@ SHORTENER_MODE_LABELS = {
 }
 
 EDIT_PROMPTS: Dict[str, str] = {
+    **automatic.PROMPTS,
     "auto_delete_time": "⏲️ Send <b>File Auto-Delete Timer in seconds</b> (e.g. <code>300</code> = 5m, <code>600</code> = 10m):",
     "verify_success_delete_time": "⏲️ Send <b>Verify Success Auto-Delete Timer in seconds</b> (e.g. <code>10</code>, <code>15</code>):",
     "settings_delete_time": "⏲️ Send <b>Confirmation &amp; Input Error Auto-Delete Timer in seconds</b> (e.g. <code>3</code>, <code>5</code>):",
@@ -99,6 +101,7 @@ EDIT_PROMPTS: Dict[str, str] = {
 
 def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
     s = db.get_settings()
+    mode = "Automatic" if s.get("automatic_mode") else "Manual"
     ad = "🟢 ON" if s["auto_delete"] else "🔴 OFF"
     sh = "🟢 ON" if s["shortener_enabled"] else "🔴 OFF"
     sh_mode = SHORTENER_MODE_LABELS.get(s.get("shortener_mode", "direct"), "DIRECT")
@@ -120,6 +123,10 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
     )
     kb = InlineKeyboardMarkup(
         [
+            [
+                InlineKeyboardButton(f"🎬 Post mode · {mode}", callback_data="set:automatic"),
+                InlineKeyboardButton("📢 My Channel", callback_data="set:direct_share"),
+            ],
             [
                 InlineKeyboardButton("⏱️ Auto-Delete", callback_data="set:autodelete"),
                 InlineKeyboardButton("🔗 URL Shortener", callback_data="set:shortener"),
@@ -624,6 +631,8 @@ def _menu_for_field(field: str) -> Tuple[str, InlineKeyboardMarkup]:
         return render_autodelete_menu()
     if field in ("shortener_domain", "shortener_api", "verify_expire", "tutorial_url"):
         return render_shortener_menu()
+    if field in automatic.PROMPTS:
+        return automatic.settings_menu()
     if field == "add_share_chat":
         return render_share_menu()
     if field in TEMPLATE_FIELDS:
@@ -840,7 +849,11 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         await safe_edit(cb, *render_share_menu())
         return await cb.answer("Destination removed")
 
+    if data.startswith("set:ap:"):
+        return await automatic.update_defaults(cb, data.split(":", 2)[2])
+
     nav_map = {
+        "set:automatic": automatic.settings_menu,
         "set:direct_share": render_share_menu,
         "set:home": render_settings_home,
         "set:autodelete": render_autodelete_menu,
@@ -922,6 +935,11 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         return
 
     if data.startswith("edit:"):
+        if state.get("mode") == "automatic":
+            if data == "edit:add_share_chat":
+                await cb.answer()
+                return await automatic.prompt(client, user_id, state["data"], "channel")
+            return await cb.answer("Finish or cancel your draft before editing settings.", show_alert=True)
         field = data.split(":", 1)[1]
         if field in ("template_audio", "series_template_audio", "series_template_season",
                      "series_template_episode", "series_template_total_episodes"):
@@ -1008,6 +1026,15 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
         await reply_input_error(client, msg, err_txt)
 
     try:
+        if field in automatic.PROMPTS:
+            if not is_admin(user_id):
+                return await clear_input_prompts(client, msg.chat.id, user_id)
+            try:
+                label = automatic.validate_label(field[3:], msg.text or "")
+            except ValueError as exc:
+                return await _invalid(str(exc))
+            await db.update_setting(field, label)
+            return await _finish("✅ Automatic label saved.")
         if field == "add_share_chat":
             if not is_admin(user_id):
                 return await clear_input_prompts(client, msg.chat.id, user_id)

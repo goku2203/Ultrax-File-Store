@@ -107,6 +107,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "verify_expire": 43200,
     "tutorial_url": "",
 
+    "automatic_mode": False,
     "template_qualities": ["480p", "720p", "1080p"],
     "template_header": "",
     "template_row": "<b>{quality} - {link}</b>",

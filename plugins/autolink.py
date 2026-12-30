@@ -24,6 +24,7 @@ from helper.utils import (
     send_link_card,
     user_replies_allowed,
 )
+from plugins import automatic
 from plugins.batch import handle_batch_state
 from plugins.settings import handle_setting_input
 from plugins.template import handle_template_state
@@ -93,6 +94,8 @@ async def private_router(client: Client, msg: Message) -> None:
         state = USER_STATES.get(user.id)
         if state:
             mode = state["mode"]
+            if mode == "automatic":
+                return await automatic.handle_input(client, msg)
             if mode == "edit_setting":
                 await handle_setting_input(client, msg, state["data"])
                 return
@@ -102,6 +105,10 @@ async def private_router(client: Client, msg: Message) -> None:
             if mode.startswith("tpl_"):
                 await handle_template_state(client, msg, state)
                 return
+
+        elif (is_admin(user.id) and db.get_settings().get("automatic_mode")
+              and (msg.video or msg.document)):
+            return await automatic.handle_input(client, msg)
 
     if not can_upload(user.id):
         if user_replies_allowed(user.id):

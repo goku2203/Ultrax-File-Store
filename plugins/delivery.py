@@ -203,9 +203,10 @@ async def deliver_payload(
             res = await client.get_messages(source_chat_id, chunk)
             if isinstance(res, Message):
                 res = [res]
-            for m in res:
-                if m and not m.empty:
-                    fetched_msgs.append(m)
+            # Telegram can return channel messages in ID order. Preserve the
+            # link's episode and part order even for shuffled uploads.
+            by_id = {m.id: m for m in res if m and not m.empty}
+            fetched_msgs.extend(by_id[mid] for mid in chunk if mid in by_id)
         except Exception as exc:
             logger.error("Error fetching from %s: %s", source_chat_id, exc)
 
