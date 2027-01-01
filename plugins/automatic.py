@@ -34,12 +34,11 @@ VALUE_EXAMPLES = {
     "title": "Blue Sky", "year": "2025", "language": "Tamil + English",
     "season": "01", "total_episodes": "12", "episodes": "01–05, 07",
 }
-TEXT_FIELDS = {**FIELD_NAMES, "header": "Header", "footer": "Footer", "link": "Link row"}
-FONTS = ("Regular", "Bold", "Italic", "Bold italic", "Quote", "Bold quote", "Italic quote")
 OUTPUTS = ("buttons", "links", "both")
 DEFAULTS = {
-    "title": "🎬 Title", "year": "📅 Year", "language": "🔊 Language",
-    "season": "📺 Season", "total_episodes": "🎞 Total episodes", "episodes": "▶️ Episodes",
+    "title": "🎬 Title : {title}", "year": "🗓 Year : {year}", "language": "🔊 Audio : {language}",
+    "season": "📺 Season : {season}", "total_episodes": "🎞 Total episodes : {total_episodes}",
+    "episodes": "▶️ Episodes : {episodes}",
     "download": "📥 {quality}", "output": "buttons", "column": False,
     "header": "", "footer": "", "order": FIELDS,
 }
@@ -54,8 +53,16 @@ FIELD_HELP = "  ".join("<code>{" + key + "}</code>" for key in FIELDS)
 def section_prompt(key):
     if key == "header":
         position = "above the details"
-        example = "🎬 <b>{title}</b> ({year})\n<i>Now available</i>"
-        result = "🎬 <b>Blue Sky</b> (2025)\n<i>Now available</i>"
+        example = (
+            "🎬 <b>Title : {title}</b>\n\n"
+            "<blockquote><i>🗓 Year : {year}\n"
+            "🔊 Audio : {language}</i></blockquote>"
+        )
+        result = (
+            "🎬 <b>Title : Blue Sky</b>\n\n"
+            "<blockquote><i>🗓 Year : 2025\n"
+            "🔊 Audio : Tamil | Eng</i></blockquote>"
+        )
     else:
         position = "below the details and links"
         example = "<blockquote>Watch {title}</blockquote>\n<i>Follow @MyChannel</i>"
@@ -68,21 +75,9 @@ def section_prompt(key):
             + FORMAT_HELP + "\n\n<i>Use up to 300 characters. Send</i> <code>clear</code> <i>to remove it.</i>")
 
 
-def tag_prompt(key):
-    label = FIELD_NAMES[key]
-    token = "{" + key + "}"
-    example = DEFAULTS[key] + ": " + token
-    return (f"🏷 <b>{label} tag</b>\nSend one line with <code>{token}</code>. "
-            "Choose your own emoji and punctuation.\n\n"
-            f"<b>Example</b>\n<code>{example}</code>\n"
-            f"<blockquote>{example.replace(token, VALUE_EXAMPLES[key])}</blockquote>\n\n"
-            + FORMAT_HELP + f"\n\n<i>Send just</i> <code>{token}</code> <i>to show only the value.</i>")
-
-
 PROMPTS = {
     "ap_header": section_prompt("header"),
     "ap_footer": section_prompt("footer"),
-    **{f"ap_{key}": tag_prompt(key) for key in FIELDS},
     "ap_download": ("📥 <b>Download label</b>\nSend <code>⬇️ {quality} • {count} files</code>."
                     "\n<blockquote>⬇️ 720p • 5 files</blockquote>"),
 }
@@ -372,15 +367,10 @@ def style_defaults():
     settings = db.get_settings()
     style = {key: settings.get("ap_" + key, default) for key, default in DEFAULTS.items()}
     # Keep punctuation on labels saved before full tag templates were available.
-    style["legacy_separator"] = settings.get("ap_separator", "·")
+    style["legacy_separator"] = settings.get("ap_separator", ":")
     order = style["order"]
     if not isinstance(order, (list, tuple)) or sorted(map(str, order)) != sorted(FIELDS):
         style["order"] = FIELDS
-    for field in TEXT_FIELDS:
-        # Keep the previous version's saved Bold settings until the admin changes them.
-        old_bold = settings.get("ap_" + field + "_bold", field == "title")
-        font = settings.get("ap_" + field + "_font", "Bold" if old_bold else "Regular")
-        style[field + "_font"] = font if font in FONTS else "Regular"
     return style
 
 
@@ -468,29 +458,6 @@ def validate_label(key, text):
     return text
 
 
-def styled(style, field, line):
-    font = style[field + "_font"]
-    has_fmt = bool(FORMAT_TAG.search(line))
-    if font == "Quote":
-        return line if "<blockquote" in line else f"<blockquote>{line}</blockquote>"
-    if font == "Bold quote":
-        if not has_fmt:
-            line = f"<b>{line}</b>"
-        return line if "<blockquote" in line else f"<blockquote>{line}</blockquote>"
-    if font == "Italic quote":
-        if not has_fmt:
-            line = f"<i>{line}</i>"
-        return line if "<blockquote" in line else f"<blockquote>{line}</blockquote>"
-    # Explicit formatting takes priority over the default whole-line font.
-    if has_fmt:
-        return line
-    if font in ("Italic", "Bold italic"):
-        line = f"<i>{line}</i>"
-    if font in ("Bold", "Bold italic"):
-        line = f"<b>{line}</b>"
-    return line
-
-
 PLACEHOLDER = re.compile(r"\{(" + "|".join(FIELDS) + r")\}")
 
 
@@ -565,12 +532,11 @@ def format_template(text, values):
         line = PLACEHOLDER.sub(lambda match: html.escape(values.get(match[1], "")), line)
         if not line or FORMAT_TAG.sub("", line).strip():
             lines.append(line)
-    return "\n".join(lines).strip()
-
+    # Merge adjacent lines from a multi-line blockquote into one unified quote box.
+    return re.sub(r"</blockquote>\n<blockquote>", "\n", "\n".join(lines).strip())
 
 def section_text(style, key, values):
-    section = format_template(style[key], values)
-    return styled(style, key, section) if section else ""
+    return format_template(style[key], values)
 
 
 def tag_lines(style, values):
@@ -585,7 +551,7 @@ def tag_lines(style, values):
             sep = style["legacy_separator"]
             joiner = f" {sep} " if sep and not template.endswith((":", "•", "·", "-", "→")) else " "
             template = (template + joiner if template else "") + token
-        lines.append(styled(style, key, format_template(template, values)))
+        lines.append(format_template(template, values))
     return lines
 
 
@@ -599,22 +565,18 @@ def compose(style, values, lines, link_rows):
     return "\n\n".join(section for section in sections if section) or "📥 Downloads"
 
 
-def link_line(style, label, url, compact=False):
+def link_line(label, url, compact=False):
     label = html.escape(label)
     url = html.escape(url, quote=True)
     if compact:
-        line = f'<a href="{url}">{label}</a>'
-    elif style["link_font"] != "Regular":
-        line = f'{label} · <a href="{url}">{url}</a>'
-    else:
-        line = f"{label} · {url}"
-    return styled(style, "link", line)
+        return f'<a href="{url}"><b>{label}</b></a>'
+    return f"<b>{label}</b> · {url}"
 
 
 def short_example(style, values):
     label = style["download"].replace("{quality}", "720p").replace("{count}", "5")
     example = (html.escape(label) if style["output"] == "buttons"
-               else link_line(style, label, "https://example.com"))
+               else link_line(label, "https://example.com"))
     result = compose(style, values, tag_lines(style, values), [example])
     # A settings panel can be a photo caption. Never cut through HTML tags.
     plain = html.unescape(re.sub(r"<[^>]+>", "", result))
@@ -623,27 +585,7 @@ def short_example(style, values):
     return result
 
 
-def font_menu(style, prefix, back):
-    rows = []
-    for key, label in TEXT_FIELDS.items():
-        current = style[key + "_font"]
-        rows.append([Button(f"{label} · {current}", callback_data=prefix + "font:" + key)])
-    rows.append([Button("⬅️ Back", callback_data=back)])
-    text = (
-        "🎨 <b>Text style</b>\n"
-        "<i>Tap a line to switch between Regular, <b>Bold</b>, <i>Italic</i>, "
-        "<b><i>Bold italic</i></b>, Quote, Bold quote, and Italic quote.</i>\n\n"
-        "<blockquote>Use HTML tags to style individual words in tags, headers, or footers.</blockquote>"
-    )
-    return text, Keyboard(rows)
-
-
-def next_font(style, key):
-    current = FONTS.index(style[key + "_font"])
-    return FONTS[(current + 1) % len(FONTS)]
-
-
-def style_rows(style, prefix, edit_prefix, draft=False):
+def style_rows(style, prefix, edit_prefix):
     def btn(text, action):
         return Button(text, callback_data=prefix + action)
 
@@ -653,17 +595,7 @@ def style_rows(style, prefix, edit_prefix, draft=False):
                  Button("✏️ Download label", callback_data=edit_prefix + "download")])
     rows.append([Button("📝 Header", callback_data=edit_prefix + "header"),
                  Button("📝 Footer", callback_data=edit_prefix + "footer")])
-    rows.append([btn("↕️ Arrange tags", "order"),
-                 btn("🎨 Text style", "fonts")])
-    tags = []
-    for key in style["order"]:
-        name = FIELD_NAMES[key]
-        tag = Button("🏷 " + name + " tag", callback_data=edit_prefix + key)
-        if draft:
-            rows.append([btn("✏️ " + name, "value:" + key), tag])
-        else:
-            tags.append(tag)
-    rows.extend(tags[i:i+2] for i in range(0, len(tags), 2))
+    rows.append([btn("↕️ Arrange tags", "order")])
     return rows
 
 
@@ -741,14 +673,6 @@ async def update_defaults(cb, action):
                 style["order"] = order
         await safe_edit(cb, *order_menu(style, "set:ap:", "set:automatic"))
         return await cb.answer()
-    if action == "fonts" or action.startswith("font:"):
-        if action != "fonts":
-            key = action.split(":", 1)[1]
-            if key not in TEXT_FIELDS:
-                return await cb.answer("Unknown field.")
-            await db.update_setting("ap_" + key + "_font", next_font(style_defaults(), key))
-        await safe_edit(cb, *font_menu(style_defaults(), "set:ap:", "set:automatic"))
-        return await cb.answer()
     if action not in ("disable", "enable", "column", *OUTPUTS):
         return await cb.answer("Open /settings again for the new controls.")
     if action in ("disable", "enable"):
@@ -766,15 +690,9 @@ async def build_output(data, uid, values):
     style = data["style"]
     groups = grouped(files)
     lines = tag_lines(style, values)
-    descriptions = {q: summary(entries, data["values"]) for q, entries in groups.items()}
-    if len(set(descriptions.values())) == 1:
-        # Shared season and episode details already appear in the editable tags.
-        parts = {e.part for e in files if e.part is not None}
-        if parts:
-            lines.append("Part " + (episode_label(parts) or f"× {len(parts)}"))
-    else:
-        for q, desc in descriptions.items():
-            lines.append(f"{q}p · {desc or str(len(groups[q])) + ' files'}")
+    parts = {e.part for e in files if e.part is not None}
+    if parts:
+        lines.append("Part " + (episode_label(parts) or f"× {len(parts)}"))
     links, buttons = [], []
     cache = data["links"]
     for q, entries in groups.items():
@@ -800,7 +718,7 @@ async def build_output(data, uid, values):
     # Count visible text after HTML parsing. Switch to compact clickable labels
     # before asking the admin to shorten a post. Never truncate a URL or footer.
     for compact in (False, True):
-        body = compose(style, values, lines, [link_line(style, label, url, compact) for label, url in links])
+        body = compose(style, values, lines, [link_line(label, url, compact) for label, url in links])
         visible = html.unescape(re.sub(r"<[^>]+>", "", body))
         if len(visible.encode("utf-16-le")) <= limit * 2:
             return body, rows
@@ -1008,11 +926,11 @@ async def show_style(client, uid, data):
     text = (
         "🎨 <b>Customize this post</b>\n\n"
         f"{sample}\n\n"
-        "<i>Edit a value or tag, or tap Text style. "
+        "<i>Customize Header, Footer, Layout, or Arrange tags. "
         "Use Settings → Auto Post Mode to save defaults for new posts.</i>"
     )
     prefix = f"ap:{data['rev']}:"
-    rows = style_rows(style, prefix, prefix + "label:", draft=True)
+    rows = style_rows(style, prefix, prefix + "label:")
     rows.append([button(data, "👁 Preview", "preview")])
     await panel(client, uid, data, text, rows)
 
@@ -1264,13 +1182,6 @@ async def automatic_callback(client, cb):
                     style["order"] = order
             prefix = f"ap:{data['rev']}:"
             text, kb = order_menu(style, prefix, prefix + "style", draft=True)
-            return await panel(client, uid, data, text, kb.inline_keyboard)
-        if key in ("fonts", "font"):
-            invalidate(data)
-            if key == "font":
-                data["style"][args[0] + "_font"] = next_font(data["style"], args[0])
-            prefix = f"ap:{data['rev']}:"
-            text, kb = font_menu(data["style"], prefix, prefix + "style")
             return await panel(client, uid, data, text, kb.inline_keyboard)
         if key in ("label", "value", "image", "rename"):
             return await prompt(client, uid, data, action)
