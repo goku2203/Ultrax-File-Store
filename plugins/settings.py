@@ -4,7 +4,7 @@ import asyncio
 import html
 import logging
 import re
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 
 from pyrogram import Client, filters
 from pyrogram.types import (
@@ -18,7 +18,8 @@ from config import Config
 from helper.database import db
 from helper.post_share import my_channel, save_destination, saved_chats
 from helper.post_templates import (
-    BUTTON_LABEL, DETAIL_LINES, FIELD_NAMES, PROFILES, button_label, format_line, profile, setting_key,
+    BUTTON_LABEL, DETAIL_LINES, FIELD_NAMES, PROFILES, button_label, format_line, has_placeholder,
+    profile, setting_key,
 )
 from helper.utils import (
     ACTIVE_VERIFY_TOKENS,
@@ -41,11 +42,9 @@ from helper.utils import (
     normalize_fsub_channels,
     refill_verify_pool,
     reply_input_error,
-    reply_temp,
     runtime,
     safe_delete_msg,
     safe_edit,
-    schedule_confirmation_cleanup,
     schedule_delete_msgs,
     send_log,
     shorten_url,
@@ -66,42 +65,41 @@ SHORTENER_MODE_LABELS = {
 
 EDIT_PROMPTS: Dict[str, str] = {
     **automatic.PROMPTS,
-    "auto_delete_time": "⏲️ Send <b>File Auto-Delete Timer in seconds</b> (e.g. <code>300</code> = 5m, <code>600</code> = 10m):",
-    "verify_success_delete_time": "⏲️ Send <b>Verify Success Auto-Delete Timer in seconds</b> (e.g. <code>10</code>, <code>15</code>):",
-    "settings_delete_time": "⏲️ Send <b>Confirmation &amp; Input Error Auto-Delete Timer in seconds</b> (e.g. <code>3</code>, <code>5</code>):",
-    "auto_delete_msg": "✏️ Send new <b>Auto-Delete Warning Message</b> (use <code>{time}</code>):",
-    "after_delete_msg": "✏️ Send new <b>After-Delete Message</b> (HTML allowed):",
-    "cancel_msg": "✏️ Send new <b>Custom Cancel Message</b> (shown when /cancel is clicked):",
-    "maintenance_msg": "🔧 Send new <b>Maintenance Mode Message</b> (shown to users when Maintenance is ON):",
-    "shortener_domain": "🌐 Send your <b>Shortener Domain</b> (e.g. <code>gplinks.com</code>):",
-    "shortener_api": "🔑 Send your <b>Shortener API Key</b>:",
-    "verify_expire": "⏳ Send <b>Unlimited Pass Duration in seconds</b> (e.g. <code>43200</code> = 12h):",
-    "tutorial_url": "📺 Send <b>Tutorial URL</b> (https://...) or <code>none</code> to clear:",
-    "start_text": "✏️ Send new <b>Start Message</b> (placeholders: <code>{mention}</code>, <code>{first}</code>, <code>{id}</code>):",
-    "start_pic": "🖼️ Send a <b>Photo</b> or Image URL for Start Welcome Photo:",
-    "about_text": "✏️ Send new <b>About Page Text</b> (HTML allowed):",
-    "help_text": "✏️ Send new <b>Help Page Text</b> (HTML allowed):",
-    "admin_text": "✏️ Send new <b>Admin Contact Page Text</b> (HTML allowed):",
-    "force_sub_text": "✏️ Send new <b>Force-Sub Message</b> (HTML allowed):",
-    "force_sub_pic": "🖼️ Send a <b>Photo</b> or Image URL for Force-Sub Banner Image:",
-    "custom_caption": "✏️ Send new <b>Custom Caption</b> (<code>{filename}</code>, <code>{filesize}</code>, <code>{caption}</code>):",
-    "add_quality": "➕ Send new <b>Quality Label</b> (e.g. <code>4K</code>, <code>HDRip</code>):",
-    "rem_quality": "➖ Send exact <b>Quality Label</b> to remove (e.g. <code>480p</code>):",
+    "auto_delete_time": "⏲️ <b>File Auto-Delete Timer</b>\n<blockquote>Send duration in seconds (e.g. <code>300</code> = 5m, <code>600</code> = 10m).</blockquote>",
+    "verify_success_delete_time": "⏲️ <b>Verify Success Timer</b>\n<blockquote>Send duration in seconds (e.g. <code>10</code>, <code>15</code>).</blockquote>",
+    "auto_delete_msg": "✏️ <b>Auto-Delete Warning Message</b>\n<blockquote>Send the new text. Use <code>{time}</code> for the countdown.</blockquote>",
+    "after_delete_msg": "✏️ <b>After-Delete Message</b>\n<blockquote>Send the new text (HTML supported).</blockquote>",
+    "cancel_msg": "✏️ <b>Custom Cancel Message</b>\n<blockquote>Send the message shown when /cancel is used.</blockquote>",
+    "maintenance_msg": "🔧 <b>Maintenance Message</b>\n<blockquote>Send the message shown to users when Maintenance is ON.</blockquote>",
+    "shortener_domain": "🌐 <b>Shortener Domain</b>\n<blockquote>Send your domain (e.g. <code>gplinks.com</code>).</blockquote>",
+    "shortener_api": "🔑 <b>Shortener API Key</b>\n<blockquote>Send your API key.</blockquote>",
+    "verify_expire": "⏳ <b>Unlimited Pass Duration</b>\n<blockquote>Send duration in seconds (e.g. <code>43200</code> = 12h).</blockquote>",
+    "tutorial_url": "📺 <b>Tutorial URL</b>\n<blockquote>Send a link (https://...) or <code>none</code> to clear.</blockquote>",
+    "start_text": "✏️ <b>Start Message</b>\n<blockquote>Placeholders: <code>{mention}</code>, <code>{first}</code>, <code>{id}</code>.</blockquote>",
+    "start_pic": "🖼️ <b>Start Photo</b>\n<blockquote>Send a photo or direct image URL.</blockquote>",
+    "about_text": "✏️ <b>About Page</b>\n<blockquote>Send the new text (HTML supported).</blockquote>",
+    "help_text": "✏️ <b>Help Page</b>\n<blockquote>Send the new text (HTML supported).</blockquote>",
+    "admin_text": "✏️ <b>Admin Contact Page</b>\n<blockquote>Send the new text (HTML supported).</blockquote>",
+    "force_sub_text": "✏️ <b>Force-Sub Message</b>\n<blockquote>Send the new text (HTML supported).</blockquote>",
+    "force_sub_pic": "🖼️ <b>Force-Sub Banner</b>\n<blockquote>Send a photo or direct image URL.</blockquote>",
+    "custom_caption": "✏️ <b>Custom Caption</b>\n<blockquote>Placeholders: <code>{filename}</code>, <code>{filesize}</code>, <code>{caption}</code>.</blockquote>",
+    "add_quality": "➕ <b>Add Quality</b>\n<blockquote>Send a quality label (e.g. <code>4K</code>, <code>HDRip</code>).</blockquote>",
+    "rem_quality": "➖ <b>Remove Quality</b>\n<blockquote>Send the exact quality label to remove (e.g. <code>480p</code>).</blockquote>",
     "add_share_chat": (
-        "📤 <b>Direct Share</b>\nSend a chat ID, e.g. <code>-1001234567890</code>, "
-        "or forward an original channel post here.\n"
-        "The first saved chat becomes My Channel. Give the bot permission to post there."
+        "📢 <b>Add My Channel</b>\n"
+        "<blockquote>Send a chat ID (e.g. <code>-1001234567890</code>) or forward a channel post.</blockquote>\n"
+        "<i>Make sure the bot is an admin with permission to post there.</i>"
     ),
-    "add_fsub": "📢 Send <b>Channel ID</b> (<code>-100...</code>) OR forward a post from that channel:",
-    "log_channel_id": "📋 Send <b>Log Channel ID</b> (<code>-100...</code>), forward a post from it, or send <code>0</code> to disable:",
-    "add_admin": "👤 Send numeric <b>User ID</b> to add as Admin:",
-    "rem_admin": "👤 Send numeric <b>User ID</b> to remove from Admins:",
+    "add_fsub": "📢 <b>Add Force-Sub Channel</b>\n<blockquote>Send a Channel ID (<code>-100...</code>) or forward a post from it.</blockquote>",
+    "log_channel_id": "📋 <b>Log Channel</b>\n<blockquote>Send a Channel ID (<code>-100...</code>), forward a post, or send <code>0</code> to disable.</blockquote>",
+    "add_admin": "👤 <b>Add Admin</b>\n<blockquote>Send a numeric Telegram User ID.</blockquote>",
+    "rem_admin": "👤 <b>Remove Admin</b>\n<blockquote>Send the numeric Telegram User ID to remove.</blockquote>",
 }
 
 
 def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
     s = db.get_settings()
-    mode = "Automatic" if s.get("automatic_mode") else "Manual"
+    mode = "ON" if s.get("automatic_mode") else "OFF"
     ad = "🟢 ON" if s["auto_delete"] else "🔴 OFF"
     sh = "🟢 ON" if s["shortener_enabled"] else "🔴 OFF"
     sh_mode = SHORTENER_MODE_LABELS.get(s.get("shortener_mode", "direct"), "DIRECT")
@@ -111,20 +109,18 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
     maint = "🔧 ON" if s.get("maintenance_mode", False) else "🟢 Live"
 
     text = (
-        "⚙️ <b>UltraFileStoreBot v2.3 Master Panel</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🚦 <b>Bot Status:</b> {maint} | <b>User Replies:</b> {ur}\n"
-        f"⏱️ <b>File Auto-Delete:</b> {ad} (<code>{format_duration(s['auto_delete_time'])}</code>)\n"
-        f"🔗 <b>URL Shortener:</b> {sh} (<code>{sh_mode}</code>)\n"
-        f"📢 <b>Force-Sub Channels:</b> <code>{fsub_cnt}</code>\n"
-        f"📋 <b>Log Channel:</b> <code>{log_cid if log_cid else 'Not Set'}</code>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Tap any section below to customize live:"
+        "⚙️ <b>Bot settings</b>\n"
+        f"<blockquote>Bot · {maint}\nAuto Post Mode · {mode}\nUser replies · {ur}</blockquote>\n"
+        f"<b>File cleanup</b> · {ad} ({format_duration(s['auto_delete_time'])})\n"
+        f"<b>Short links</b> · {sh} ({sh_mode})\n"
+        f"<b>Required channels</b> · {fsub_cnt}\n"
+        f"<b>Log channel</b> · <code>{log_cid or 'Not set'}</code>\n\n"
+        "<i>Choose a section to change its settings.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton(f"🎬 Post mode · {mode}", callback_data="set:automatic"),
+                InlineKeyboardButton("🎬 Auto Post Mode", callback_data="set:automatic"),
                 InlineKeyboardButton("📢 My Channel", callback_data="set:direct_share"),
             ],
             [
@@ -157,16 +153,10 @@ def render_settings_home() -> Tuple[str, InlineKeyboardMarkup]:
 
 def render_reset_confirm_menu() -> Tuple[str, InlineKeyboardMarkup]:
     text = (
-        "⚠️ <b>Confirm Database Reset</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Are you sure you want to wipe all stored data?\n\n"
-        "🗑️ <b>Will Be Deleted:</b>\n"
-        "• All Bot Users (<code>users</code>)\n"
-        "• All Force-Sub Join Requests (<code>join_requests</code>)\n"
-        "• All Stored Links &amp; Delivery Stats (<code>links</code>)\n"
-        "• All In-Memory Caches\n\n"
-        "🛡️ <b>Safe (No Changes):</b>\n"
-        "• All <b>Bot Settings</b> (FSub channels, Shortener, Templates, Admins, Messages, Auto-Delete) will remain <b>100% untouched</b>!"
+        "⚠️ <b>Delete all bot data?</b>\n"
+        "<blockquote>This removes users, join requests, stored links, delivery stats and cached data. "
+        "You cannot undo this action.</blockquote>\n"
+        "<i>Your bot settings will stay the same.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -181,15 +171,10 @@ def render_reset_confirm_menu() -> Tuple[str, InlineKeyboardMarkup]:
 
 def render_settings_reset_confirm_menu() -> Tuple[str, InlineKeyboardMarkup]:
     text = (
-        "⚠️ <b>Confirm Settings Reset</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Are you sure you want to reset all bot settings to default?\n\n"
-        "🔄 <b>Will Be Reset To Default:</b>\n"
-        "• Auto-Delete, URL Shortener, Messages &amp; Pages\n"
-        "• Templates, Force-Sub Channels &amp; Images\n"
-        "• User Controls, Admins &amp; Log Channel\n\n"
-        "🛡️ <b>Safe (No Changes):</b>\n"
-        "• All <b>Users, Join Requests &amp; Stored Links</b> will remain <b>100% untouched</b>!"
+        "⚠️ <b>Reset all settings?</b>\n"
+        "<blockquote>This restores the defaults for admins, channels, messages, templates, "
+        "short links, cleanup and user controls. You cannot undo this action.</blockquote>\n"
+        "<i>Users, join requests and stored links will stay in place.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -212,15 +197,14 @@ def render_autodelete_menu() -> Tuple[str, InlineKeyboardMarkup]:
     td = "🟢 ON" if s.get("temp_msg_auto_delete", True) else "🔴 OFF"
 
     text = (
-        "⏱️ <b>Full Auto-Delete Controls</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"• <b>Delivered Files:</b> {ad} (<code>{format_duration(s['auto_delete_time'])}</code>)\n"
-        f"• <b>After-Delete Msg &amp; Retry Btn:</b> {after_st}\n"
-        f"• <b>Verify Success Msg:</b> {vd} (<code>{s.get('verify_success_delete_time', 15)}s</code>)\n"
-        f"• <b>/settings Command Cleanup:</b> {sd}\n"
-        f"• <b>Confirmations &amp; Input Errors:</b> <code>{s.get('settings_delete_time', 5)}s</code>\n"
-        f"• <b>Force-Sub Join Cleanup:</b> {fd}\n"
-        f"• <b>Temp / Notice Auto-Clean:</b> {td}"
+        "⏱️ <b>Auto-delete</b>\n"
+        f"<blockquote>Files · {ad} ({format_duration(s['auto_delete_time'])})\n"
+        f"After-delete message · {after_st}\n"
+        f"Verification notice · {vd} ({s.get('verify_success_delete_time', 15)}s)</blockquote>\n"
+        f"Delete /settings command · {sd}\n"
+        f"Clean up join requests · {fd}\n"
+        f"Temporary notices · {td}\n\n"
+        "<i>Settings save silently. Input errors disappear automatically.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -238,7 +222,6 @@ def render_autodelete_menu() -> Tuple[str, InlineKeyboardMarkup]:
             ],
             [
                 InlineKeyboardButton(f"/settings Del ({sd})", callback_data="tog:settings_auto_delete"),
-                InlineKeyboardButton("⏲️ Confirmation Timer", callback_data="edit:settings_delete_time"),
             ],
             [
                 InlineKeyboardButton(f"FSub Auto-Del ({fd})", callback_data="tog:fsub_auto_delete"),
@@ -263,17 +246,14 @@ def render_shortener_menu() -> Tuple[str, InlineKeyboardMarkup]:
     tut = s.get("tutorial_url") or "Not Set"
 
     text = (
-        "🔗 <b>URL Shortener Controls (3 Modes + Turbo Pool)</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"• <b>Status:</b> {status}\n"
-        f"• <b>Active Mode:</b> <code>{mode_label}</code>\n"
-        f"• <b>Turbo Verify Pool:</b> {fast_pool} (<code>{len(VERIFY_POOL)}/{VERIFY_POOL_SIZE} ready</code>)\n"
-        "   ↳ <i>Pre-shortens verify links in background for 0ms instant verify!</i>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"• <b>Domain:</b> <code>{html.escape(domain)}</code>\n"
-        f"• <b>API Key:</b> <code>{html.escape(api_masked)}</code>\n"
-        f"• <b>Unlimited Pass Expiry:</b> <code>{format_duration(int(s['verify_expire']))}</code>\n"
-        f"• <b>Tutorial URL:</b> <code>{html.escape(tut)}</code>"
+        "🔗 <b>Short links</b>\n"
+        f"<blockquote>Status · {status}\nMode · {mode_label}\n"
+        f"Ready links · {len(VERIFY_POOL)}/{VERIFY_POOL_SIZE} ({fast_pool})</blockquote>\n"
+        f"Domain · <code>{html.escape(domain)}</code>\n"
+        f"API key · <code>{html.escape(api_masked)}</code>\n"
+        f"Pass duration · {format_duration(int(s['verify_expire']))}\n"
+        f"Tutorial · <code>{html.escape(tut)}</code>\n\n"
+        "<i>Test a link after changing your domain or API key.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -326,12 +306,10 @@ def render_messages_menu() -> Tuple[str, InlineKeyboardMarkup]:
     can_st = "🟢 ON" if s.get("cancel_msg_enabled", True) else "🔴 OFF"
 
     text = (
-        "📝 <b>Messages, Pages &amp; Media</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"• <b>Start Photo:</b> {pic_st}\n"
-        f"• <b>Custom File Caption:</b> {cap_st}\n"
-        f"• <b>/cancel Notice Msg:</b> {can_st}\n\n"
-        "Edit any text below or customize defaults in <code>script.py</code>."
+        "📝 <b>Messages and pages</b>\n"
+        f"<blockquote>Start photo · {pic_st}\nCustom captions · {cap_st}\n"
+        f"Cancel message · {can_st}</blockquote>\n"
+        "<i>Choose a message or photo to edit.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -380,11 +358,11 @@ for kind, module in PROFILES.items():
     for name in ("template_button_mode", "auto_shorten_template", "template_button_label"):
         TEMPLATE_FIELDS[setting_key(kind, name)] = (kind, name)
     EDIT_PROMPTS[setting_key(kind, "template_button_label")] = (
-        "📥 <b>Download button name</b>\nOnly used in Buttons mode.\n\n"
-        "Type <code>Download Link</code> → 📥 Download Link 480p\n"
+        "📥 <b>Download button name</b>\n<i>Only used in Buttons mode.</i>\n\n"
+        "<blockquote>Type <code>Download Link</code> → 📥 Download Link 480p\n"
         "Type <code>⬇️ Get {quality}</code> → ⬇️ Get 480p\n"
-        "Type <code>{quality}</code> → 480p\n"
-        "<code>default</code> restores 📥 480p. Each quality keeps its own link."
+        "Type <code>{quality}</code> → 480p</blockquote>\n"
+        "<i>Send <code>default</code> to restore 📥 480p.</i>"
     )
     tokens = "{title} {audio}" + (" {season} {episode} {total_episodes}" if kind == "series" else "")
     for name, (example, output) in EXAMPLES.items():
@@ -403,33 +381,55 @@ for kind, module in PROFILES.items():
                 else "Send <code>none</code> to hide this line.")
         EDIT_PROMPTS[key] = (
             f"✏️ <b>{kind.title()} {label}</b>\n\n"
-            f"<b>Custom</b> — send <code>{example}</code>\n"
-            f"<b>Result</b> — {output}\n\n"
-            "<code>auto</code> or <code>default</code> restores the standard format.\n"
-            f"{hint}\nAvailable fields: <code>{options}</code>"
+            f"<blockquote><b>Custom:</b> <code>{example}</code>\n"
+            f"<b>Result:</b> {output}</blockquote>\n\n"
+            "<i>Send <code>default</code> to restore standard format.</i>\n"
+            f"<i>{hint}</i>\nAvailable fields: <code>{options}</code>"
         )
+        if name in ("template_header", "template_footer"):
+            sample = ("🎬 <b>{title}</b>" if name == "template_header"
+                      else "<blockquote>Watch {title}</blockquote>\n<i>Follow @MyChannel</i>")
+            EDIT_PROMPTS[key] = (
+                f"📝 <b>{kind.title()} {label}</b>\nCopy this example and change the text.\n"
+                f"<pre>{html.escape(sample)}</pre>\n<b>Preview</b>\n{sample.replace('{title}', 'Blue Sky')}\n\n"
+                f"<b>Available tags</b>\n<code>{options}</code>\n\n" + automatic.FORMAT_HELP +
+                "\n\n<i>Send <code>clear</code> to remove it or <code>default</code> to restore it.</i>"
+            )
 TEMPLATE_FIELDS["template_header"] = ("movie", "template_header")
 EDIT_PROMPTS["template_header"] = EDIT_PROMPTS["movie_template_header"]
+CLEARABLE = {"ap_header", "ap_footer"} | {
+    key for key, (_, name) in TEMPLATE_FIELDS.items() if name in ("template_header", "template_footer")
+}
 
 
-def render_share_menu() -> Tuple[str, InlineKeyboardMarkup]:
+SHARE_BACK = {
+    "home": "set:home",
+    "movie": "set:templates:movie",
+    "series": "set:templates:series",
+}
+
+
+def render_share_menu(origin="home") -> Tuple[str, InlineKeyboardMarkup]:
+    # Keep the source menu in each action so multiple open panels work independently.
+    if origin not in SHARE_BACK:
+        origin = "home"
+    suffix = "" if origin == "home" else ":" + origin
     chats = saved_chats()
     primary = my_channel()
     text = (
-        "📤 <b>Direct Share</b>\n"
-        "Add a chat by ID or forward a channel post. Tap a saved chat to mark it ✅ My Channel.\n"
-        "My Channel sends immediately to the selected chat. Share to Channel / Group sends as soon as you choose a chat.\n"
-        "These settings apply to all bot admins. Use Remove to forget a chat."
+        "📢 <b>My Channel</b>\nAdd a chat ID or forward a channel post.\n"
+        "<blockquote>Tap a saved chat to select it. The ✅ marks your current destination.</blockquote>\n"
+        "<i>All admins share this list. My Channel sends the post immediately.</i>"
     )
-    rows = [[InlineKeyboardButton("➕ Add channel / group", callback_data="edit:add_share_chat")]]
+    rows = [[InlineKeyboardButton("➕ Add channel / group", callback_data="edit:add_share_chat" + suffix)]]
     for item in chats:
         mark = "✅ " if item["id"] == primary else ""
         rows.append([
             InlineKeyboardButton(f"{mark}{item['title'][:30]} · {item['id']}",
-                                 callback_data=f"set:my_channel:{item['id']}"),
-            InlineKeyboardButton("➖ Remove", callback_data=f"set:remove_share:{item['id']}"),
+                                 callback_data=f"set:my_channel{suffix}:{item['id']}"),
+            InlineKeyboardButton("➖ Remove", callback_data=f"set:remove_share{suffix}:{item['id']}"),
         ])
-    rows.append([InlineKeyboardButton("⬅️ Templates", callback_data="set:templates")])
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data=SHARE_BACK[origin])])
     return text, InlineKeyboardMarkup(rows)
 
 
@@ -440,24 +440,32 @@ def render_templates_menu(kind="movie") -> Tuple[str, InlineKeyboardMarkup]:
         return InlineKeyboardButton(label, callback_data=f"{action}:{setting_key(kind, name)}")
 
     def sample(name):
-        fields = {"title": "Tomb Raider", "quality": "480p", "link": "https://t.me/example"}
+        fields = {"title": "Blue Sky", "quality": "480p", "link": "https://t.me/example"}
         for key, sample_value in (("audio", "Tamil | Eng"), ("season", "01"),
                                   ("episode", "01-08"), ("total_episodes", "8")):
             if settings.get(f"template_{key}_enabled"):
                 fields[key] = sample_value
         text = format_line(settings[name], fields)
+        if text and len(text) <= 120:
+            try:
+                automatic.validate_format(text)
+            except ValueError:
+                pass
+            else:
+                return text
         value = html.unescape(re.sub(r"<[^>]*>", "", text)) or "Hidden"
         return "<code>" + html.escape(value[:44] + ("…" if len(value) > 44 else "")) + "</code>"
 
     lines = [
         f"🎬 <b>{kind.title()} template</b>",
-        "ON shows the field in Post Builder. OFF hides it from the builder and post.",
-        "Use Line to change the format. Enter actual values in Post Builder.",
-        "Tap Style to switch between links and buttons. Shorten uses the configured URL shortener.",
-        "Qualities: " + html.escape(", ".join(settings["template_qualities"])[:80]),
-        "<b>Example</b>",
-        f"Header: {sample('template_header')}\nFooter: {sample('template_footer')}",
+        "<i>Choose what appears in each post. Enter the details in Post Builder.</i>\n",
+        "<blockquote><b>ON</b> shows a field. <b>OFF</b> hides it.\n"
+        "Tap a line to edit its format. Use Style for buttons or links.</blockquote>",
+        "<b>Qualities</b> · " + html.escape(", ".join(settings["template_qualities"])[:80]),
+        "\n<b>Example post</b>",
     ]
+    if settings.get("template_header"):
+        lines.append(sample("template_header"))
     rows = [
         [InlineKeyboardButton(("✅ " if kind == key else "") + key.title(),
                               callback_data=f"set:templates:{key}") for key in PROFILES],
@@ -472,20 +480,23 @@ def render_templates_menu(kind="movie") -> Tuple[str, InlineKeyboardMarkup]:
         row = [control(FIELD_NAMES[field] + (" · ON" if enabled else " · OFF"), toggle, "tog")]
         if enabled:
             row.append(control(field.replace("_", " ").capitalize() + " line", line))
-            lines.append(sample(line))
+            if not has_placeholder(field, settings):
+                lines.append(sample(line))
         rows.append(row)
     if settings["template_button_mode"]:
         label = button_label(settings["template_button_label"], "480p")
-        lines.append(f"Example button: <code>{html.escape(label)}</code>")
+        lines.append(f"Button · <code>{html.escape(label)}</code>")
         rows.append([control("📥 Download button name", "template_button_label")])
     else:
-        lines.append(f"Link row: {sample('template_row')}")
+        lines.append(sample("template_row"))
         rows.append([control("🔗 Link row", "template_row")])
+    if settings.get("template_footer"):
+        lines.append(sample("template_footer"))
     rows.extend([
         [control("Style: " + ("Buttons" if settings["template_button_mode"] else "Links"), "template_button_mode", "tog"),
          control("Shorten: " + ("ON" if settings["auto_shorten_template"] else "OFF"), "auto_shorten_template", "tog")],
         template_controls(in_builder=False, kind=kind),
-        [InlineKeyboardButton("📤 Direct Share", callback_data="set:direct_share")],
+        [InlineKeyboardButton("📤 Direct Share", callback_data=f"set:direct_share:{kind}")],
         [InlineKeyboardButton("🚀 Open Post Builder", callback_data="tpl:start_new")],
         [InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")],
     ])
@@ -499,10 +510,9 @@ def render_fsub_menu() -> Tuple[str, InlineKeyboardMarkup]:
     ad_st = "🟢 ON" if s.get("fsub_auto_delete", True) else "🔴 OFF"
 
     lines = [
-        "📢 <b>Force-Sub &amp; Join-Request Channels</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
-        f"• <b>Force-Sub Image:</b> {pic_st}",
-        f"• <b>Auto-Delete on Join:</b> {ad_st}",
+        "📢 <b>Required channels</b>",
+        f"<blockquote>Join image · {pic_st}\nClean up after joining · {ad_st}</blockquote>",
+        "<i>Tap a channel to switch between joining and requesting access.</i>",
         "",
         f"<b>Active Channels ({len(channels)}):</b>",
     ]
@@ -550,16 +560,12 @@ def render_users_menu() -> Tuple[str, InlineKeyboardMarkup]:
     b_admin = "🟢" if s.get("show_btn_admin", True) else "🔴"
 
     text = (
-        "👤 <b>User Experience Controls</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"• <b>User Replies / Reaction:</b> {ur}\n"
-        f"• <b>Protect Content (No Forward):</b> {pr}\n"
-        f"• <b>Maintenance Mode:</b> {maint}\n"
-        f"• <b>Auto-Link Access:</b> {pub}\n"
-        f"• <b>VIP FSub Bypass:</b> {pro_fsub}\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "🔘 <b>User /start Buttons Visibility:</b>\n"
-        f"  {b_plan} My Plan  |  {b_about} About  |  {b_help} Help  |  {b_admin} Admin"
+        "👤 <b>User controls</b>\n"
+        f"<blockquote>Replies · {ur}\nContent protection · {pr}\n"
+        f"Maintenance · {maint}\nAuto links · {pub}\nSkip joins for VIPs · {pro_fsub}</blockquote>\n"
+        "<b>Start menu</b>\n"
+        f"{b_plan} My Plan   {b_about} About   {b_help} Help   {b_admin} Admin\n\n"
+        "<i>Tap a button to show or hide it.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -597,12 +603,11 @@ def render_security_menu() -> Tuple[str, InlineKeyboardMarkup]:
     adm_list = ", ".join(str(a) for a in admins) if admins else "Owner Only"
 
     text = (
-        "🛡️ <b>Admins, DB Automation &amp; Logs</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"• <b>DB Channel Auto-Button:</b> {ch_btn}\n"
-        f"• <b>Log Channel ID:</b> <code>{log_cid if log_cid else 'Not Set'}</code>\n"
-        f"• <b>Owner ID:</b> <code>{Config.OWNER_ID}</code>\n"
-        f"• <b>Extra Admins:</b> <code>{adm_list}</code>"
+        "🛡️ <b>Admins and logs</b>\n"
+        f"<blockquote>Owner · {Config.OWNER_ID}\nAdmins · {adm_list}</blockquote>\n"
+        f"<b>Log channel</b> · <code>{log_cid or 'Not set'}</code>\n"
+        f"<b>Storage channel button</b> · {ch_btn}\n\n"
+        "<i>Only the owner can add or remove admins.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -624,7 +629,6 @@ def _menu_for_field(field: str) -> Tuple[str, InlineKeyboardMarkup]:
     if field in (
         "auto_delete_time",
         "verify_success_delete_time",
-        "settings_delete_time",
         "auto_delete_msg",
         "after_delete_msg",
     ):
@@ -633,8 +637,8 @@ def _menu_for_field(field: str) -> Tuple[str, InlineKeyboardMarkup]:
         return render_shortener_menu()
     if field in automatic.PROMPTS:
         return automatic.settings_menu()
-    if field == "add_share_chat":
-        return render_share_menu()
+    if field.partition(":")[0] == "add_share_chat":
+        return render_share_menu(field.partition(":")[2])
     if field in TEMPLATE_FIELDS:
         return render_templates_menu(TEMPLATE_FIELDS[field][0])
     if field in ("add_fsub", "force_sub_pic", "force_sub_text"):
@@ -663,7 +667,7 @@ async def cmd_settings(client: Client, msg: Message) -> None:
 )
 async def settings_callback_router(client: Client, cb: CallbackQuery) -> None:
     user_id = cb.from_user.id
-    if (cb.data or "").startswith(("edit:", "set:", "util:cancel_edit", "util:close")):
+    if (cb.data or "").startswith(("edit:", "set:", "util:cancel_edit", "util:clear_edit", "util:close")):
         async with get_user_lock(user_id):
             await _settings_action(client, cb, user_id)
     else:
@@ -684,14 +688,20 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         await cb.answer("🔒 Admin access required!", show_alert=True)
         return
 
-    if data == "util:cancel_edit":
+    if data in ("util:cancel_edit", "util:clear_edit"):
         if not pending or state["data"]["prompt_id"] != cb.message.id:
             await safe_delete_msg(cb.message)
             await cb.answer("This prompt has expired.")
             return
         edit = state["data"]
+        if data == "util:clear_edit":
+            if edit["field"] not in CLEARABLE:
+                return await cb.answer("This field cannot be cleared.", show_alert=True)
+            await db.update_setting(edit["field"], "")
         await clear_input_prompts(client, cb.message.chat.id, user_id)
         await update_input_panel(client, cb.message.chat.id, edit, *_menu_for_field(edit["field"]))
+        if data == "util:clear_edit":
+            return await cb.answer()
         s = db.get_settings()
         if s.get("cancel_msg_enabled", True):
             toast = await client.send_message(cb.message.chat.id, s.get("cancel_msg", Script.CANCEL_MSG_TXT))
@@ -738,13 +748,13 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         asyncio.create_task(refill_verify_pool())
 
         result_text = (
-            "✅ <b>Database Reset Complete!</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"👥 <b>Users Cleared:</b> <code>{deleted['users']}</code>\n"
-            f"📢 <b>FSub Join Requests Cleared:</b> <code>{deleted['join_requests']}</code>\n"
-            f"🔗 <b>Stored Links Cleared:</b> <code>{deleted['links']}</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🛡️ <b>Bot Settings:</b> <code>Unchanged (Safe)</code>"
+            "✅ <b>Database reset complete</b>\n\n"
+            "<blockquote>"
+            f"👥 <b>Users cleared:</b> <code>{deleted['users']}</code>\n"
+            f"📢 <b>FSub requests cleared:</b> <code>{deleted['join_requests']}</code>\n"
+            f"🔗 <b>Stored links cleared:</b> <code>{deleted['links']}</code>\n"
+            "🛡️ <b>Bot settings:</b> Unchanged"
+            "</blockquote>"
         )
         back_kb = InlineKeyboardMarkup(
             [[InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")]]
@@ -775,11 +785,11 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
             asyncio.create_task(refill_verify_pool())
 
         result_text = (
-            "✅ <b>Settings Reset Complete!</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"⚙️ <b>Saved Settings Cleared:</b> <code>{cleared}</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🛡️ <b>Users, Join Requests &amp; Links:</b> <code>Unchanged (Safe)</code>"
+            "✅ <b>Settings reset complete</b>\n\n"
+            "<blockquote>"
+            f"⚙️ <b>Saved settings cleared:</b> <code>{cleared}</code>\n"
+            "🛡️ <b>Users, join requests &amp; links:</b> Unchanged"
+            "</blockquote>"
         )
         back_kb = InlineKeyboardMarkup(
             [[InlineKeyboardButton("⬅️ Back to Settings", callback_data="set:home")]]
@@ -800,7 +810,7 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
                 asyncio.create_task(refill_verify_pool())
             else:
                 clear_verify_pool()
-            await cb.answer(f"Mode set to {SHORTENER_MODE_LABELS[new_mode]}!")
+            await cb.answer()
             t, kb = render_shortener_menu()
             await safe_edit(cb, t, kb)
         return
@@ -815,7 +825,7 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
                 INVITE_LINK_CACHE.pop((cid, False), None)
                 break
         await db.update_setting("force_sub_channels", channels)
-        await cb.answer("Switched channel mode!")
+        await cb.answer()
         t, kb = render_fsub_menu()
         await safe_edit(cb, t, kb)
         return
@@ -828,7 +838,7 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
             if c["id"] != cid
         ]
         await db.update_setting("force_sub_channels", channels)
-        await cb.answer("Removed channel!")
+        await cb.answer()
         t, kb = render_fsub_menu()
         await safe_edit(cb, t, kb)
         return
@@ -839,18 +849,22 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
             return await cb.answer("This destination has been removed.", show_alert=True)
         chats = [dict(chat, primary=str(chat["id"]) == target) for chat in saved_chats()]
         await db.update_setting("direct_share_chats", chats)
-        await safe_edit(cb, *render_share_menu())
-        return await cb.answer("My Channel updated")
+        await safe_edit(cb, *render_share_menu(data.split(":")[-2]))
+        return await cb.answer()
 
     if data.startswith("set:remove_share:"):
         target = data.split(":")[-1]
         chats = [item for item in saved_chats() if str(item["id"]) != target]
         await db.update_setting("direct_share_chats", chats)
-        await safe_edit(cb, *render_share_menu())
-        return await cb.answer("Destination removed")
+        await safe_edit(cb, *render_share_menu(data.split(":")[-2]))
+        return await cb.answer()
 
     if data.startswith("set:ap:"):
         return await automatic.update_defaults(cb, data.split(":", 2)[2])
+
+    if data.startswith("set:direct_share:"):
+        await safe_edit(cb, *render_share_menu(data.split(":")[-1]))
+        return await cb.answer()
 
     nav_map = {
         "set:automatic": automatic.settings_menu,
@@ -882,7 +896,7 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
             current = s.get(key, False)
         new_val = not bool(current)
         await db.update_setting(key, new_val)
-        await cb.answer(f"Updated: {'ON' if new_val else 'OFF'}")
+        await cb.answer()
 
         if key in (
             "auto_delete",
@@ -922,38 +936,38 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
 
     if data == "clear:start_pic":
         await db.update_setting("start_pic", "")
-        await cb.answer("Start photo cleared!")
+        await cb.answer()
         t, kb = render_messages_menu()
         await safe_edit(cb, t, kb)
         return
 
     if data == "clear:force_sub_pic":
         await db.update_setting("force_sub_pic", "")
-        await cb.answer("Force-Sub image cleared!")
+        await cb.answer()
         t, kb = render_fsub_menu()
         await safe_edit(cb, t, kb)
         return
 
     if data.startswith("edit:"):
         if state.get("mode") == "automatic":
-            if data == "edit:add_share_chat":
+            if data.split(":")[1] == "add_share_chat":
                 await cb.answer()
                 return await automatic.prompt(client, user_id, state["data"], "channel")
             return await cb.answer("Finish or cancel your draft before editing settings.", show_alert=True)
         field = data.split(":", 1)[1]
-        if field in ("template_audio", "series_template_audio", "series_template_season",
-                     "series_template_episode", "series_template_total_episodes"):
-            return await cb.answer("Set this value in Post Builder.", show_alert=True)
+        if field.partition(":")[0] not in EDIT_PROMPTS:
+            return await cb.answer("Open /settings again.", show_alert=True)
         if field in ("add_admin", "rem_admin") and user_id != Config.OWNER_ID:
             await cb.answer("🔒 Only Owner can manage admins!", show_alert=True)
             return
         await clear_input_prompts(client, cb.message.chat.id, user_id)
         await cb.answer()
-        prompt_kb = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("❌ Cancel", callback_data="util:cancel_edit")]]
-        )
+        row = [InlineKeyboardButton("❌ Cancel", callback_data="util:cancel_edit")]
+        if field in CLEARABLE:
+            row.insert(0, InlineKeyboardButton("Clear", callback_data="util:clear_edit"))
+        prompt_kb = InlineKeyboardMarkup([row])
         prompt_msg = await cb.message.reply_text(
-            f"{EDIT_PROMPTS.get(field, 'Send new value:')}\n\n<i>Tap Cancel or send /cancel to abort.</i>",
+            f"{EDIT_PROMPTS[field.partition(':')[0]]}\n\n<i>Tap Cancel or send /cancel to go back.</i>",
             reply_markup=prompt_kb,
         )
         USER_STATES[user_id] = {
@@ -973,24 +987,19 @@ async def _settings_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         test_url = f"https://t.me/{runtime.bot_username}?start=test_ping"
         short, ok = await shorten_url(test_url, force=True)
         txt = (
-            f"✅ <b>Shortener Working!</b>\n🔗 Result: <code>{short}</code>"
+            f"✅ <b>Shortener working</b>\n<blockquote><code>{short}</code></blockquote>"
             if ok
-            else "❌ <b>Shortener Test Failed!</b> Check Domain &amp; API Key."
+            else "❌ <b>Shortener test failed.</b> Check your Domain and API Key."
         )
         res_msg = await cb.message.reply_text(txt, disable_web_page_preview=True)
-        if db.get_settings().get("temp_msg_auto_delete", True):
-            schedule_delete_msgs(client, res_msg.chat.id, [res_msg.id], 15)
+        schedule_delete_msgs(client, res_msg.chat.id, [res_msg.id], 10)
         return
 
     if data == "util:warm_pool":
         await cb.answer("⚡ Warming Turbo Verify Pool...")
-        ready = await refill_verify_pool()
+        await refill_verify_pool()
         t, kb = render_shortener_menu()
         await safe_edit(cb, t, kb)
-        toast = await cb.message.reply_text(
-            f"⚡ <b>Turbo Verify Pool Ready:</b> <code>{ready}/{VERIFY_POOL_SIZE}</code> instant links cached!"
-        )
-        schedule_delete_msgs(client, toast.chat.id, [toast.id], 6)
         return
 
     if data == "util:stats":
@@ -1007,7 +1016,7 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
     prompt_id = state_data.get("prompt_id")
     text_val = (msg.text or msg.caption or "").strip()
 
-    async def _finish(confirm_txt: str) -> None:
+    async def _finish() -> None:
         current = USER_STATES.get(user_id)
         if current and current["data"] is not state_data:
             await delete_message_ids(client, msg.chat.id, [msg.id, prompt_id])
@@ -1019,30 +1028,25 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
         )
         await update_input_panel(client, msg.chat.id, state_data, *_menu_for_field(field))
 
-        toast = await client.send_message(msg.chat.id, confirm_txt)
-        schedule_confirmation_cleanup(client, toast)
-
     async def _invalid(err_txt: str) -> None:
         await reply_input_error(client, msg, err_txt)
 
+    if not is_admin(user_id) or field.partition(":")[0] not in EDIT_PROMPTS:
+        return await clear_input_prompts(client, msg.chat.id, user_id)
     try:
         if field in automatic.PROMPTS:
-            if not is_admin(user_id):
-                return await clear_input_prompts(client, msg.chat.id, user_id)
             try:
-                label = automatic.validate_label(field[3:], msg.text or "")
+                label = automatic.label_input(field[3:], msg)
             except ValueError as exc:
-                return await _invalid(str(exc))
+                return await _invalid(f"❌ {html.escape(str(exc))}")
             await db.update_setting(field, label)
-            return await _finish("✅ Automatic label saved.")
-        if field == "add_share_chat":
-            if not is_admin(user_id):
-                return await clear_input_prompts(client, msg.chat.id, user_id)
+            return await _finish()
+        if field.partition(":")[0] == "add_share_chat":
             try:
-                chat = await save_destination(client, msg)
+                await save_destination(client, msg)
             except ValueError as exc:
-                return await _invalid(str(exc))
-            return await _finish(f"✅ Saved <b>{html.escape(chat.title or str(chat.id))}</b> for Direct Share.")
+                return await _invalid(f"❌ {html.escape(str(exc))}")
+            return await _finish()
 
         if field in ("start_pic", "force_sub_pic"):
             if msg.photo:
@@ -1052,22 +1056,20 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
             else:
                 await _invalid("❌ Please send a valid Photo or Image URL.")
                 return
-            lbl = "Start Photo" if field == "start_pic" else "Force-Sub Image"
-            await _finish(f"✅ <b>{lbl} updated!</b>")
+            await _finish()
             return
 
         if field in (
             "auto_delete_time",
             "verify_expire",
             "verify_success_delete_time",
-            "settings_delete_time",
         ):
-            min_v = 2 if field == "settings_delete_time" else (3 if field == "verify_success_delete_time" else 10)
-            if not text_val.isdigit() or int(text_val) < min_v:
+            min_v = 3 if field == "verify_success_delete_time" else 10
+            if not text_val.isdecimal() or int(text_val) < min_v:
                 await _invalid(f"❌ Send valid seconds (minimum {min_v}).")
                 return
             await db.update_setting(field, int(text_val))
-            await _finish(f"✅ Timer updated to <b>{format_duration(int(text_val))}</b>!")
+            await _finish()
             return
 
         if field in TEMPLATE_FIELDS:
@@ -1076,105 +1078,98 @@ async def handle_setting_input(client: Client, msg: Message, state_data: dict) -
                 quals = list(profile(kind, db.get_settings())["template_qualities"])
                 if name == "add_quality":
                     if not text_val or len(text_val.encode()) > 56 or text_val in quals:
-                        return await _invalid("Send a new quality label of 1–56 bytes.")
+                        return await _invalid("❌ Send a new quality label of 1–56 bytes.")
                     quals.append(text_val)
                 elif text_val in quals:
                     quals.remove(text_val)
                 else:
-                    return await _invalid("Quality not found. Send its exact label.")
+                    return await _invalid("❌ Quality not found. Send its exact label.")
                 await db.update_setting(setting_key(kind, "template_qualities"), quals)
             elif name == "template_button_label":
                 val = BUTTON_LABEL if text_val.lower() in ("auto", "default") else text_val
                 remainder = val.replace("{quality}", "")
                 if (not val or len(val) > 48 or "\n" in val or text_val.lower() == "none"
                         or "{" in remainder or "}" in remainder or val.count("{quality}") > 1):
-                    return await _invalid("Send one short label, e.g. <code>⬇️ Download {quality}</code> or <code>default</code>.")
+                    return await _invalid("❌ Send one short label, e.g. <code>⬇️ Download {quality}</code> or <code>default</code>.")
                 await db.update_setting(field, val)
             elif name in EXAMPLES:
                 if text_val.lower() in ("auto", "default"):
                     val = PROFILES[kind].DEFAULTS[name]
-                elif text_val.lower() == "none" and name != "template_row":
+                elif text_val.lower() in ("none", "clear") and name != "template_row":
                     val = ""
                 elif not text_val or (name == "template_row" and "{link}" not in text_val):
-                    return await _invalid("Example: <code>🔗 {quality} - {link}</code>. A link row needs <code>{link}</code>.")
+                    return await _invalid("❌ Example: <code>🔗 {quality} - {link}</code>. A link row needs <code>{link}</code>.")
                 else:
-                    val = getattr(msg.text or msg.caption, "html", text_val)
+                    allowed = ["title", "audio"]
+                    if kind == "series":
+                        allowed.extend(["season", "episode", "total_episodes"])
+                    if name == "template_row":
+                        allowed.extend(["quality", "link"])
+                    try:
+                        automatic.validate_tokens(text_val, allowed)
+                        if "<" in text_val:
+                            automatic.validate_format(text_val)
+                            val = automatic.format_template(text_val, {k: "{" + k + "}" for k in allowed})
+                        else:
+                            val = getattr(msg.text or msg.caption, "html", html.escape(text_val))
+                    except ValueError as exc:
+                        return await _invalid(f"❌ {html.escape(str(exc))}")
                 if name in LINE_FIELDS:
                     toggle = f"template_{LINE_FIELDS[name]}_enabled"
                     await db.update_setting(setting_key(kind, toggle), bool(val))
                 if val or name not in LINE_FIELDS:
                     await db.update_setting(setting_key(kind, name), val)
             else:
-                return await _invalid("Use the toggle in Templates.")
-            return await _finish(f"✅ <b>{kind.title()} template saved.</b>")
+                return await _invalid("❌ Use the toggle in Templates.")
+            return await _finish()
 
-        if field == "add_fsub":
-            cid: Optional[int] = None
-            if msg.forward_from_chat:
-                cid = msg.forward_from_chat.id
-            else:
-                try:
-                    cid = int(text_val)
-                except ValueError:
-                    await _invalid("❌ Send a valid numeric Channel ID (e.g. <code>-100...</code>).")
-                    return
-            channels = normalize_fsub_channels(db.get_settings().get("force_sub_channels", []))
-            if not any(c["id"] == cid for c in channels):
+        if field in ("add_fsub", "log_channel_id"):
+            origin = getattr(msg, "forward_origin", None)
+            source = getattr(origin, "chat", None) or getattr(msg, "forward_from_chat", None)
+            raw = str(source.id) if source else text_val
+            if not re.fullmatch(r"-[1-9][0-9]{0,15}", raw) and not (field == "log_channel_id" and raw == "0"):
+                return await _invalid("❌ Invalid channel ID. Send a negative ID or forward a channel post.")
+            cid = int(raw)
+            if field == "add_fsub":
+                channels = normalize_fsub_channels(db.get_settings().get("force_sub_channels", []))
+                if any(c["id"] == cid for c in channels):
+                    return await _invalid("❌ This channel is already on the list.")
                 channels.append({"id": cid, "req": False})
                 await db.update_setting("force_sub_channels", channels)
-                await _finish(f"✅ Added Force-Sub channel: <code>{cid}</code>")
             else:
-                await _finish("ℹ️ Channel already exists.")
-            return
-
-        if field == "log_channel_id":
-            cid: Optional[int] = None
-            if msg.forward_from_chat:
-                cid = msg.forward_from_chat.id
-            else:
-                try:
-                    cid = int(text_val)
-                except ValueError:
-                    await _invalid("❌ Send a valid numeric Channel ID (or <code>0</code> to disable).")
-                    return
-            await db.update_setting("log_channel_id", cid)
-            await _finish(
-                f"✅ Log Channel updated to <code>{cid}</code>!" if cid else "✅ Log Channel disabled!"
-            )
-            return
+                await db.update_setting("log_channel_id", cid)
+            return await _finish()
 
         if field in ("add_admin", "rem_admin"):
-            try:
-                tid = int(text_val)
-            except ValueError:
-                await _invalid("❌ Send a valid numeric Telegram User ID.")
-                return
+            if user_id != Config.OWNER_ID:
+                return await clear_input_prompts(client, msg.chat.id, user_id)
+            if not re.fullmatch(r"[1-9][0-9]{0,15}", text_val) or int(text_val) >= 2**52:
+                return await _invalid("❌ Invalid user ID. Send a positive Telegram user ID.")
+            tid = int(text_val)
             admins = list(db.get_settings().get("admins", []))
+            if tid == Config.OWNER_ID:
+                return await _invalid("❌ The owner already has access. Send a different user ID.")
             if field == "add_admin":
-                if tid not in admins:
-                    admins.append(tid)
-                    await db.update_setting("admins", admins)
-                await _finish(f"✅ Added Admin: <code>{tid}</code>")
-            else:
                 if tid in admins:
-                    admins.remove(tid)
-                    await db.update_setting("admins", admins)
-                await _finish(f"✅ Removed Admin: <code>{tid}</code>")
-            return
+                    return await _invalid("❌ This user is already an admin.")
+                admins.append(tid)
+            else:
+                if tid not in admins:
+                    return await _invalid("❌ This ID is not on the admin list.")
+                admins.remove(tid)
+            await db.update_setting("admins", admins)
+            return await _finish()
 
         if field in ("shortener_domain", "shortener_api", "tutorial_url"):
             val = "" if text_val.lower() == "none" else text_val
         else:
-            val = msg.text.html if msg.text else text_val
+            val = getattr(msg.text, "html", text_val)
 
         await db.update_setting(field, val)
         if field in ("shortener_domain", "shortener_api"):
             clear_verify_pool()
             asyncio.create_task(refill_verify_pool())
-        await _finish("✅ <b>Setting saved successfully!</b>")
+        await _finish()
     except Exception as exc:
         logger.error("Setting update error (%s): %s", field, exc)
-        await reply_temp(
-            client, msg, f"❌ Error: <code>{html.escape(str(exc))}</code>", delay=5,
-            delete_user_msg=bool(db.get_settings().get("settings_auto_delete", True)),
-        )
+        await _invalid("❌ Could not save this setting. Check your input and try again.")

@@ -77,7 +77,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "verify_success_auto_delete": True,
     "verify_success_delete_time": 15,
     "settings_auto_delete": True,
-    "settings_delete_time": 5,
     "temp_msg_auto_delete": True,
 
     "cancel_msg_enabled": True,

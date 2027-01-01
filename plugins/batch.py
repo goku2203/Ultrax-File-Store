@@ -36,12 +36,12 @@ from script import Script
 
 def build_batch_menu() -> Tuple[str, InlineKeyboardMarkup]:
     text = (
-        "📦 <b>Fast Batch Link Creator</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "1️⃣ <b>Channel Range Batch (Fastest):</b>\n"
-        "   Forward the <b>First</b> &amp; <b>Last</b> post (or send links) from your <b>DB Channel OR ANY Private Channel</b> where I am Admin!\n\n"
-        "2️⃣ <b>Multi-File Upload Batch:</b>\n"
-        "   Send files, forwards, or private channel links — auto-saved &amp; auto-cleaned live!"
+        "📦 <b>Batch Link Creator</b>\n"
+        "<i>Choose how you want to create a batch link.</i>\n\n"
+        "<blockquote>"
+        "1️⃣ <b>Channel Range:</b> Forward the first &amp; last post from any channel where the bot is admin.\n"
+        "2️⃣ <b>Multi-File Upload:</b> Send files one by one — uploaded messages auto-clean."
+        "</blockquote>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -63,18 +63,16 @@ def range_keyboard() -> InlineKeyboardMarkup:
 def build_upload_panel(count: int) -> Tuple[str, InlineKeyboardMarkup]:
     if count > 0:
         text = (
-            "📤 <b>Multi-File Batch Upload Active!</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"📥 <b>Files Saved:</b> <code>{count}</code>\n\n"
-            "<i>Keep sending/forwarding files (auto-deleted from chat) or tap Finish below!</i>"
+            "📤 <b>Multi-File Upload Active</b>\n\n"
+            f"<blockquote>📥 <b>Files Saved:</b> <code>{count}</code>\n"
+            "<i>Keep sending files or tap Finish below to generate your link.</i></blockquote>"
         )
         finish_lbl = f"✅ Finish Batch ({count} file{'s' if count != 1 else ''})"
     else:
         text = (
-            "📤 <b>Multi-File Batch Upload Active!</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "Send files, forwards, or private channel links (<code>t.me/c/...</code>).\n"
-            "<i>Each file is auto-deleted after saving and the Finish counter updates right here!</i>"
+            "📤 <b>Multi-File Upload Active</b>\n\n"
+            "<blockquote><i>Send files, forwards, or channel links (<code>t.me/c/...</code>). "
+            "Each file is saved and auto-cleaned immediately.</i></blockquote>"
         )
         finish_lbl = "✅ Finish & Generate Link"
 
@@ -177,8 +175,8 @@ async def _batch_action(client: Client, cb: CallbackQuery, user_id: int) -> None
         }
         await safe_edit(
             cb,
-            "📡 <b>Channel Range Batch — Step 1/2</b>\n\n"
-            "Forward the <b>FIRST post</b> OR send its message link from your <b>DB Channel or ANY Private Channel</b> (Bot must be Admin there).\n"
+            "📡 <b>Channel Range Batch · Step 1/2</b>\n\n"
+            "<blockquote>Forward the <b>first post</b> or send its link from your DB or private channel.</blockquote>\n"
             "<i>Tap Cancel or send /cancel to abort.</i>",
             range_keyboard(),
         )
@@ -230,7 +228,7 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             await reply_input_error(
                 client,
                 msg,
-                "❌ Forward the <b>FIRST post</b> or send its link (<code>t.me/c/.../id</code>) from DB or Private Channel.",
+                "❌ Invalid post. Forward the <b>first post</b> or send its link (<code>t.me/c/.../id</code>).",
             )
             return
 
@@ -242,7 +240,7 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             await reply_input_error(
                 client,
                 msg,
-                f"❌ Cannot read channel <code>{chat_id}</code>! Make sure I am an <b>Admin</b> in that private channel.",
+                f"❌ Cannot access channel <code>{chat_id}</code>. Make sure the bot is an <b>Admin</b> there.",
             )
             return
 
@@ -253,8 +251,9 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
         ch_lbl = "DB Channel" if chat_id == Config.DB_CHANNEL_ID else f"Channel <code>{chat_id}</code>"
         await update_input_panel(
             client, msg.chat.id, state["data"],
-            f"✅ First Post ID: <code>{first_id}</code> ({ch_lbl})\n\n"
-            "📡 <b>Step 2/2:</b> Now forward the <b>LAST post</b> or send its link from the <b>same channel</b>.",
+            f"📡 <b>Channel Range Batch · Step 2/2</b>\n\n"
+            f"<blockquote>✅ <b>First Post:</b> <code>{first_id}</code> ({ch_lbl})\n"
+            "Now forward the <b>last post</b> or send its link from the same channel.</blockquote>",
             range_keyboard(),
         )
         return
@@ -265,7 +264,7 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             await reply_input_error(
                 client,
                 msg,
-                "❌ Forward the <b>LAST post</b> or send its link from the same channel.",
+                "❌ Invalid post. Forward the <b>last post</b> or send its link from the same channel.",
             )
             return
 
@@ -274,7 +273,7 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
             await reply_input_error(
                 client,
                 msg,
-                f"❌ Both posts must be from the <b>same channel</b> (<code>{src_chat_id}</code>)!",
+                f"❌ Both posts must be from the same channel (<code>{src_chat_id}</code>).",
             )
             return
 
@@ -315,7 +314,7 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
                     await reply_input_error(
                         client,
                         msg,
-                        "❌ Cannot fetch that private channel link! Add me as Admin there first.",
+                        "❌ Cannot fetch that channel link. Add the bot as Admin first.",
                     )
                     return
         else:
@@ -323,7 +322,5 @@ async def handle_batch_state(client: Client, msg: Message, state: dict) -> None:
 
         state["data"]["msg_ids"].append(db_id)
         total = len(state["data"]["msg_ids"])
-
         await safe_delete_msg(msg)
-
         await update_input_panel(client, msg.chat.id, state["data"], *build_upload_panel(total))

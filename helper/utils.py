@@ -315,7 +315,9 @@ async def clear_input_prompts(client: Client, chat_id: int, user_id: int) -> Non
         await delete_message_ids(client, chat_id, ids)
 
 
-async def update_input_panel(client: Client, chat_id: int, data: dict, text: str, kb: InlineKeyboardMarkup) -> None:
+async def update_input_panel(
+    client: Client, chat_id: int, data: dict, text: str, kb: InlineKeyboardMarkup
+) -> None:
     """Refresh the original text or photo panel, replacing it only if necessary."""
     panel_id = data.get("panel_msg_id")
     if panel_id and await safe_edit_message(
@@ -338,16 +340,19 @@ def schedule_delete_msgs(
     asyncio.create_task(_runner())
 
 
-def schedule_confirmation_cleanup(client: Client, confirmation: Message) -> None:
-    """Clear confirmations and input errors even when general cleanup is off."""
-    delay = max(2, int(db.get_settings().get("settings_delete_time", 5)))
-    schedule_delete_msgs(client, confirmation.chat.id, [confirmation.id], delay)
+def schedule_confirmation_cleanup(
+    client: Client, confirmation: Message, delay: int = 5
+) -> None:
+    """Auto-delete temporary notices and input errors cleanly."""
+    schedule_delete_msgs(client, confirmation.chat.id, [confirmation.id], max(2, int(delay)))
 
 
-async def reply_input_error(client: Client, msg: Message, text: str) -> None:
-    """Remove the rejected message without clearing the active prompt or menu."""
+async def reply_input_error(
+    client: Client, msg: Message, text: str, delay: int = 5
+) -> None:
+    """Show a brief auto-deleting error notice and delete the invalid user input."""
     notice = await client.send_message(msg.chat.id, text, disable_web_page_preview=True)
-    schedule_confirmation_cleanup(client, notice)
+    schedule_delete_msgs(client, notice.chat.id, [notice.id], delay)
     await safe_delete_msg(msg)
 
 
@@ -554,20 +559,22 @@ async def send_link_card(
 ) -> None:
     count_txt = f" ({count} files)" if count > 1 else ""
     lines = [
-        f"✅ <b>{label} Link Ready{count_txt}!</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
+        f"✅ <b>{label} Link Ready{count_txt}</b>",
     ]
     if shortened:
-        lines.append(f"🔗 <b>Shortened Link (Tap to Copy):</b>\n<code>{primary_url}</code>")
-        lines.append(f"📎 <b>Direct Link (Tap to Copy):</b>\n<code>{raw_url}</code>")
+        lines.append(
+            f"<blockquote>🔗 <b>Shortened Link:</b>\n<code>{primary_url}</code>\n\n"
+            f"📎 <b>Direct Link:</b>\n<code>{raw_url}</code></blockquote>"
+        )
     else:
-        lines.append(f"🔗 <b>Shareable Link (Tap to Copy):</b>\n<code>{primary_url}</code>")
+        lines.append(
+            f"<blockquote>🔗 <b>Shareable Link:</b>\n<code>{primary_url}</code></blockquote>"
+        )
 
     text = "\n\n".join(lines)
     share_url = f"https://t.me/share/url?url={quote(primary_url)}"
 
     # 1) Send via Official Telegram Bot API for 100% guaranteed Native 1-Tap Copy Button
-    #    (Works across ALL Pyrofork/Pyrogram versions even when CopyTextButton is missing!)
     if runtime.http_session and Config.BOT_TOKEN and len(primary_url) <= 256:
         if shortened and len(raw_url) <= 256:
             bot_api_kb = [
@@ -613,7 +620,7 @@ async def send_link_card(
         except Exception as exc:
             logger.warning("Bot API send_link_card fallback triggered: %s", exc)
 
-    # 2) Safe fallback via Pyrogram Client if Bot API HTTP is temporarily unreachable
+    # 2) Safe fallback via Pyrogram Client
     buttons = []
     if CopyTextButton is not None:
         if shortened:

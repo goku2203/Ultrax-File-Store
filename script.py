@@ -1,94 +1,94 @@
 # UltraFileStoreBot v2.3 Pro — Customizable Text & Button Script
-# Edit any message or button label here easily! HTML tags supported.
+# HTML tags supported: <b>, <i>, <blockquote>, <code>
 
 
 class Script:
     START_TXT = (
         "👋 <b>Hello {mention}!</b>\n\n"
-        "⚡ I am an <b>Ultra-Fast File Store Bot</b>.\n"
-        "Click any file link to receive your files instantly!"
+        "<blockquote><i>Welcome to our fast File Store Bot. "
+        "Open any shared link to receive your files instantly.</i></blockquote>"
     )
 
     ABOUT_TXT = (
-        "ℹ️ <b>About This Bot</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
+        "ℹ️ <b>About This Bot</b>\n\n"
+        "<blockquote>"
         "🤖 <b>Bot:</b> @{bot_username}\n"
         "⚡ <b>Version:</b> <code>v2.3 Pro</code>\n"
-        "🚀 <b>Server:</b> <code>High-Speed Cloud</code>\n"
         "💻 <b>Language:</b> <code>Python 3</code>\n"
         "🛡️ <b>Status:</b> <code>Online 24x7</code>"
+        "</blockquote>"
     )
 
     HELP_TXT = (
-        "📚 <b>How to Use This Bot</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "1️⃣ Click any shared file or batch link.\n"
-        "2️⃣ Join required channel(s) if prompted.\n"
-        "3️⃣ Forward received files to <b>Saved Messages</b> before auto-delete!"
+        "📚 <b>How to Use</b>\n\n"
+        "<blockquote>"
+        "1️⃣ Open any shared file or batch link.\n"
+        "2️⃣ Join the required channel(s) if prompted.\n"
+        "3️⃣ Forward your files to <b>Saved Messages</b> before auto-delete."
+        "</blockquote>"
     )
 
     ADMIN_TXT = (
-        "👨‍💻 <b>Admin &amp; Support</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Need help, VIP Pro access, or facing any issue?\n"
-        "Contact the Bot Owner directly!"
+        "👨‍💻 <b>Admin &amp; Support</b>\n\n"
+        "<blockquote><i>Need help, VIP access, or facing an issue? "
+        "Reach out to the bot admin directly.</i></blockquote>"
     )
 
     FORCE_SUB_TXT = (
-        "🔒 <b>Access Restricted!</b>\n\n"
-        "Please join / request our required channel(s) below to unlock your files, "
-        "then tap <b>🔄 Try Again</b>."
+        "🔒 <b>Join Required</b>\n\n"
+        "<blockquote><i>Join or request access to the channel(s) below, "
+        "then tap <b>🔄 Try Again</b> to get your files.</i></blockquote>"
     )
 
     AUTO_DELETE_MSG_TXT = (
-        "⏳ <b>Important Notice:</b>\n"
-        "These file(s) will be automatically deleted in <b>{time}</b>.\n"
-        "📌 <i>Forward them to your Saved Messages now!</i>"
+        "⏳ <b>Auto-Delete Notice</b>\n"
+        "<blockquote><i>These files will be deleted in <b>{time}</b>. "
+        "Forward them to your Saved Messages now.</i></blockquote>"
     )
 
     AFTER_DELETE_MSG_TXT = (
-        "🗑️ <b>Files Deleted!</b>\n\n"
-        "Your files were removed automatically. Click below to get them again."
+        "🗑️ <b>Files Removed</b>\n"
+        "<blockquote><i>Your files were auto-deleted. Tap below to get them again.</i></blockquote>"
     )
 
     CUSTOM_CAPTION_TXT = (
         "📁 <b>{filename}</b>\n"
-        "💾 <b>Size:</b> <code>{filesize}</code>"
+        "💾 <i>Size:</i> <code>{filesize}</code>"
     )
 
-    CANCEL_MSG_TXT = "🚫 <b>Active action cancelled.</b>"
+    CANCEL_MSG_TXT = "🚫 <i>Action cancelled.</i>"
 
     MAINTENANCE_MSG_TXT = (
-        "🔧 <b>Bot is currently under quick maintenance.</b>\n"
-        "Please try again in a few minutes!"
+        "🔧 <b>Under Maintenance</b>\n"
+        "<blockquote><i>The bot is currently being updated. Please try again shortly.</i></blockquote>"
     )
 
     VERIFY_REQ_TXT = (
-        "🔐 <b>Verification Required!</b>\n\n"
-        "Complete a quick 1-step verification to unlock "
-        "<b>unlimited fast downloads for {expire}</b>!"
+        "🔐 <b>Verification Required</b>\n\n"
+        "<blockquote><i>Complete a quick verification to unlock unlimited fast downloads "
+        "for <b>{expire}</b>.</i></blockquote>"
     )
 
     VERIFY_PER_LINK_REQ_TXT = (
-        "🔐 <b>Quick Link Verification!</b>\n\n"
-        "Tap the button below to verify and unlock this file/batch instantly!"
+        "🔐 <b>Quick Verification</b>\n\n"
+        "<blockquote><i>Tap below to verify and unlock your files instantly.</i></blockquote>"
     )
 
     VERIFY_SUCCESS_TXT = (
-        "✅ <b>Verification Successful!</b>\n"
-        "Unlimited fast access unlocked for <b>{expire}</b>."
+        "✅ <b>Verified</b>\n"
+        "<blockquote><i>Unlimited fast access unlocked for <b>{expire}</b>.</i></blockquote>"
     )
 
-    VERIFY_PER_LINK_SUCCESS_TXT = (
-        "✅ <b>Verified!</b> Delivering your file(s) now..."
-    )
+    VERIFY_PER_LINK_SUCCESS_TXT = "✅ <b>Verified!</b> <i>Sending your files now...</i>"
 
-    BOT_STARTED_LOG_TXT = "✅ <b>Bot Started Successfully!</b>"
+    BOT_STARTED_LOG_TXT = "✅ <b>Bot Started Successfully</b>"
 
     NEW_USER_LOG_TXT = (
-        "🆕 <blockquote><b>New User Started Bot</b></blockquote>\n"
+        "🆕 <b>New User Joined</b>\n"
+        "<blockquote>"
         "👤 {mention} (<code>{user_id}</code>)\n"
         "🔖 Username: {username}"
+        "</blockquote>"
     )
 
     BTN_MY_PLAN = "🪪 My Plan"

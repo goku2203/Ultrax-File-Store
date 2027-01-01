@@ -17,7 +17,8 @@ from helper.post_share import my_channel, result_markup, save_destination, saved
 from helper.post_templates import FULL_NAMES, LANGUAGES, detect_audio
 from helper.utils import (
     USER_STATES, clear_input_prompts, delete_message_ids, encode_b64, generate_bot_link,
-    get_user_lock, is_admin, safe_delete_msg, safe_edit, safe_edit_message, store_message_in_db_channel,
+    get_user_lock, is_admin, reply_input_error, safe_delete_msg, safe_edit,
+    safe_edit_message, schedule_delete_msgs, store_message_in_db_channel,
 )
 
 log = logging.getLogger(__name__)
@@ -34,34 +35,56 @@ VALUE_EXAMPLES = {
     "season": "01", "total_episodes": "12", "episodes": "01–05, 07",
 }
 TEXT_FIELDS = {**FIELD_NAMES, "header": "Header", "footer": "Footer", "link": "Link row"}
-FONTS = ("Regular", "Bold", "Italic", "Bold italic")
+FONTS = ("Regular", "Bold", "Italic", "Bold italic", "Quote", "Bold quote", "Italic quote")
 OUTPUTS = ("buttons", "links", "both")
 DEFAULTS = {
     "title": "🎬 Title", "year": "📅 Year", "language": "🔊 Language",
     "season": "📺 Season", "total_episodes": "🎞 Total episodes", "episodes": "▶️ Episodes",
     "download": "📥 {quality}", "output": "buttons", "column": False,
-    "header": "", "footer": "", "separator": "·",
+    "header": "", "footer": "", "order": FIELDS,
 }
 FORMAT_HELP = (
-    "Use Telegram’s Bold or Italic formatting, or type <code>**bold**</code> or "
-    "<code>__italic__</code>.\n\n"
-    "You can use <code>{title}</code>, <code>{year}</code>, <code>{language}</code>, "
-    "<code>{season}</code>, <code>{total_episodes}</code> and <code>{episodes}</code>. "
-    "Each field you use here moves out of the details list.\n\n"
-    "Send up to 300 characters. You can use emoji and multiple lines. Send <code>none</code> to clear it."
+    "<b>Formatting</b>\n<code>&lt;b&gt;Bold&lt;/b&gt;</code>   "
+    "<code>&lt;i&gt;Italic&lt;/i&gt;</code>\n"
+    "<code>&lt;blockquote&gt;Quote&lt;/blockquote&gt;</code>"
 )
+FIELD_HELP = "  ".join("<code>{" + key + "}</code>" for key in FIELDS)
+
+
+def section_prompt(key):
+    if key == "header":
+        position = "above the details"
+        example = "🎬 <b>{title}</b> ({year})\n<i>Now available</i>"
+        result = "🎬 <b>Blue Sky</b> (2025)\n<i>Now available</i>"
+    else:
+        position = "below the details and links"
+        example = "<blockquote>Watch {title}</blockquote>\n<i>Follow @MyChannel</i>"
+        result = "<blockquote>Watch Blue Sky</blockquote>\n<i>Follow @MyChannel</i>"
+    return (f"📝 <b>{key.title()}</b> · This appears {position}.\n\n"
+            f"<b>Example</b> · Copy and edit this text.\n<pre>{html.escape(example)}</pre>\n"
+            f"<b>Preview</b>\n{result}\n\n"
+            f"<b>Available tags</b>\n{FIELD_HELP}\n"
+            "Keep the braces. The bot fills each tag and skips its usual detail line.\n\n"
+            + FORMAT_HELP + "\n\n<i>Use up to 300 characters. Send</i> <code>clear</code> <i>to remove it.</i>")
+
+
+def tag_prompt(key):
+    label = FIELD_NAMES[key]
+    token = "{" + key + "}"
+    example = DEFAULTS[key] + ": " + token
+    return (f"🏷 <b>{label} tag</b>\nSend one line with <code>{token}</code>. "
+            "Choose your own emoji and punctuation.\n\n"
+            f"<b>Example</b>\n<code>{example}</code>\n"
+            f"<blockquote>{example.replace(token, VALUE_EXAMPLES[key])}</blockquote>\n\n"
+            + FORMAT_HELP + f"\n\n<i>Send just</i> <code>{token}</code> <i>to show only the value.</i>")
+
+
 PROMPTS = {
-    "ap_header": ("📝 <b>Header</b> appears above the details.\n\n"
-                  "<b>Example</b>\n<code>🎬 **{title}**\n✨ __Now available__</code>\n\n" + FORMAT_HELP),
-    "ap_footer": ("📝 <b>Footer</b> appears below the details and text links.\n\n"
-                  "<b>Example</b>\n<code>📢 **Follow @YourChannel**\n"
-                  "💬 __Tell us what you think!__</code>\n\n" + FORMAT_HELP),
-    "ap_separator": "Send a tag separator such as <code>:</code>, <code>•</code> or <code>→</code>. "
-                    "Send <code>none</code> for a space.",
-    **{f"ap_{key}": f"Send the {FIELD_NAMES[key].lower()} tag with any emoji, e.g. {DEFAULTS[key]}. "
-                   "Send <code>none</code> to show only the value." for key in FIELDS},
-    "ap_download": "Send a download label, e.g. <code>⬇️ Get {quality}</code>. "
-                   "You can also use <code>{count}</code> for the file count.",
+    "ap_header": section_prompt("header"),
+    "ap_footer": section_prompt("footer"),
+    **{f"ap_{key}": tag_prompt(key) for key in FIELDS},
+    "ap_download": ("📥 <b>Download label</b>\nSend <code>⬇️ {quality} • {count} files</code>."
+                    "\n<blockquote>⬇️ 720p • 5 files</blockquote>"),
 }
 RESOLUTIONS = (2160, 1440, 1080, 720, 576, 540, 480, 360, 240)
 HEIGHTS = "|".join(map(str, RESOLUTIONS))
@@ -340,7 +363,7 @@ def detail_fields(data, expand=False):
     """Only include series fields when detected or requested in this draft."""
     values = post_values(data)
     series = expand or any(key in values for key in SERIES_FIELDS)
-    fields = [key for key in FIELDS if series or key not in SERIES_FIELDS]
+    fields = [key for key in data["style"]["order"] if series or key not in SERIES_FIELDS]
     missing = [key for key in fields if not values.get(key) and key not in data["values"]]
     return values, fields, missing
 
@@ -348,6 +371,11 @@ def detail_fields(data, expand=False):
 def style_defaults():
     settings = db.get_settings()
     style = {key: settings.get("ap_" + key, default) for key, default in DEFAULTS.items()}
+    # Keep punctuation on labels saved before full tag templates were available.
+    style["legacy_separator"] = settings.get("ap_separator", "·")
+    order = style["order"]
+    if not isinstance(order, (list, tuple)) or sorted(map(str, order)) != sorted(FIELDS):
+        style["order"] = FIELDS
     for field in TEXT_FIELDS:
         # Keep the previous version's saved Bold settings until the admin changes them.
         old_bold = settings.get("ap_" + field + "_bold", field == "title")
@@ -357,12 +385,13 @@ def style_defaults():
 
 
 def label_input(key, msg):
-    """Preserve native Telegram bold and italic using its UTF-16 entity offsets."""
+    """Preserve Telegram formatting using UTF-16 entity offsets."""
     text = msg.text or ""
     value = validate_label(key, text)
-    if key not in ("header", "footer") or not value:
+    if key == "download" or not value:
         return value
-    markers = {enums.MessageEntityType.BOLD: "**", enums.MessageEntityType.ITALIC: "__"}
+    markers = {enums.MessageEntityType.BOLD: "b", enums.MessageEntityType.ITALIC: "i",
+               enums.MessageEntityType.BLOCKQUOTE: "blockquote"}
     spans = [(e.offset, e.offset + e.length, markers[e.type])
              for e in (getattr(msg, "entities", None) or []) if e.type in markers]
     if not spans:
@@ -383,33 +412,78 @@ def label_input(key, msg):
         if part.strip():
             for marker in markers.values():
                 if any(a <= start and end <= b and mark == marker for a, b, mark in spans):
-                    part = marker + part + marker
+                    part = f"<{marker}>{part}</{marker}>"
         parts.append(part)
-    return "".join(parts).strip()
+    result = "".join(parts).strip()
+    validate_format(result)
+    return result
+
+
+FORMAT_TAG = re.compile(r"</?(?:b|i|blockquote|quote)>", re.I)
+
+
+def validate_format(text):
+    stack = []
+    for tag in re.findall(r"<[^<>\n]*>", text):
+        if not FORMAT_TAG.fullmatch(tag):
+            raise ValueError("Use only bold, italic or quote tags.")
+        name = tag.strip("</>").lower()
+        if tag.startswith("</"):
+            if not stack or stack.pop() != name:
+                raise ValueError("Check the closing tags. Close the last tag first.")
+        else:
+            if name in ("quote", "blockquote") and any(t in ("quote", "blockquote") for t in stack):
+                raise ValueError("Use one quote at a time.")
+            stack.append(name)
+    if stack or re.search(r"</?[a-zA-Z]", FORMAT_TAG.sub("", text)):
+        raise ValueError("Close each formatting tag, for example <b>text</b>.")
+
+
+def validate_tokens(text, allowed):
+    rest = re.sub(r"\{(" + "|".join(allowed) + r")\}", "", text)
+    if "{" in rest or "}" in rest:
+        raise ValueError("Invalid tag. Use " + ", ".join("{" + key + "}" for key in allowed) + ".")
 
 
 def validate_label(key, text):
     text = text.strip()
-    if key in ("header", "footer"):
-        if not text or len(text) > 300:
-            raise ValueError("Send 1–300 characters or none to clear.")
-        return "" if text.casefold() == "none" else text
-    if key == "separator":
-        if not text or len(text) > 16 or len(text.splitlines()) != 1:
-            raise ValueError("Use a single line of 1–16 characters.")
-        return "" if text.casefold() == "none" else text
-    if not text or len(text) > 40 or "\n" in text:
-        raise ValueError("Use one line of 1–40 characters, including emoji.")
-    if key == "download":
-        if "{quality}" not in text:
-            text += " {quality}"
-    elif text.casefold() == "none":
+    if key in ("header", "footer") and text.casefold() in ("none", "clear"):
         return ""
+    if key in FIELDS and text.casefold() == "none":
+        return ""
+    if key == "download":
+        if not text or len(text) > 40 or len(text.splitlines()) != 1:
+            raise ValueError("Send one line of 1–40 characters.")
+        validate_tokens(text, ("quality", "count"))
+        return text if "{quality}" in text else text + " {quality}"
+    section = key in ("header", "footer")
+    if key not in FIELDS and not section:
+        raise ValueError("Open the latest settings panel.")
+    if not text or len(text) > (300 if section else 120) or (not section and len(text.splitlines()) != 1):
+        raise ValueError("Send 1–300 characters." if section else "Send one line of 1–120 characters.")
+    validate_tokens(text, FIELDS if section else (key,))
+    validate_format(text)
+    if not FORMAT_TAG.sub("", text).strip():
+        raise ValueError("Add text or a field inside the formatting tags.")
     return text
 
 
 def styled(style, field, line):
     font = style[field + "_font"]
+    has_fmt = bool(FORMAT_TAG.search(line))
+    if font == "Quote":
+        return line if "<blockquote" in line else f"<blockquote>{line}</blockquote>"
+    if font == "Bold quote":
+        if not has_fmt:
+            line = f"<b>{line}</b>"
+        return line if "<blockquote" in line else f"<blockquote>{line}</blockquote>"
+    if font == "Italic quote":
+        if not has_fmt:
+            line = f"<i>{line}</i>"
+        return line if "<blockquote" in line else f"<blockquote>{line}</blockquote>"
+    # Explicit formatting takes priority over the default whole-line font.
+    if has_fmt:
+        return line
     if font in ("Italic", "Bold italic"):
         line = f"<i>{line}</i>"
     if font in ("Bold", "Bold italic"):
@@ -427,6 +501,10 @@ def optional_fields(line, values):
         return line
     if not any(values.get(field) for field in fields):
         return ""
+    wrapper = re.fullmatch(r"<(b|i|blockquote|quote)>(.*)</\1>", line, re.I)
+    if wrapper and f"</{wrapper[1]}>" not in wrapper[2]:
+        inner = optional_fields(wrapper[2], values)
+        return f"<{wrapper[1]}>{inner}</{wrapper[1]}>" if inner else ""
     # For example, "{title} ({year}) | Season {season}" can reduce to just the title.
     pieces = re.split(r"(\s*[|•·,]\s*|\s+[-–—/]\s+)", line)
     kept = []
@@ -446,33 +524,68 @@ def optional_fields(line, values):
     return "".join(kept)
 
 
-def section_text(style, key, values):
-    """Render only supported styles. Treat all user input and filenames as text."""
+def balanced_lines(text):
+    """Keep formatting balanced even if a line with a missing field is skipped."""
+    stack = []
+    for line in text.splitlines():
+        prefix = "".join(f"<{tag}>" for tag in stack)
+        for match in FORMAT_TAG.finditer(line):
+            tag = match[0].lower().strip("</>")
+            if match[0].startswith("</"):
+                if stack and stack[-1] == tag:
+                    stack.pop()
+            else:
+                stack.append(tag)
+        yield prefix + line + "".join(f"</{tag}>" for tag in reversed(stack))
+
+
+def format_template(text, values):
+    """Allow only formatting tags from the template. Insert values as plain text."""
     lines = []
-    for line in style[key].splitlines():
+    for line in balanced_lines(text):
         if PLACEHOLDER.search(line):
             line = optional_fields(line, values)
             if not line:
                 continue
-        line = html.escape(line)
+        # A partial optional segment can leave an unmatched style tag.
+        try:
+            validate_format(line)
+        except ValueError:
+            line = FORMAT_TAG.sub("", line)
+        pieces = re.split(r"(</?(?:b|i|blockquote|quote)>)", line, flags=re.I)
+        for i, part in enumerate(pieces):
+            if i % 2:
+                pieces[i] = part.lower().replace("<quote>", "<blockquote>").replace("</quote>", "</blockquote>")
+            else:
+                pieces[i] = html.escape(part)
+        line = "".join(pieces)
+        # Keep templates saved with the old shortcuts working.
         line = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", line)
         line = re.sub(r"__(.+?)__", r"<i>\1</i>", line)
         line = PLACEHOLDER.sub(lambda match: html.escape(values.get(match[1], "")), line)
-        lines.append(line)
-    section = "\n".join(lines).strip()
+        if not line or FORMAT_TAG.sub("", line).strip():
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def section_text(style, key, values):
+    section = format_template(style[key], values)
     return styled(style, key, section) if section else ""
 
 
 def tag_lines(style, values):
     lines = []
     moved = set(PLACEHOLDER.findall(style["header"] + "\n" + style["footer"]))
-    separator = f" {style['separator']} " if style["separator"] else " "
-    for key in FIELDS:
+    for key in style["order"]:
         if not values.get(key) or key in moved:
             continue
-        label = style[key]
-        line = html.escape((label + separator if label else "") + values[key])
-        lines.append(styled(style, key, line))
+        template = style[key]
+        token = "{" + key + "}"
+        if token not in template:
+            sep = style["legacy_separator"]
+            joiner = f" {sep} " if sep and not template.endswith((":", "•", "·", "-", "→")) else " "
+            template = (template + joiner if template else "") + token
+        lines.append(styled(style, key, format_template(template, values)))
     return lines
 
 
@@ -499,14 +612,15 @@ def link_line(style, label, url, compact=False):
 
 
 def short_example(style, values):
-    sample = dict(style)
-    for key in ("header", "footer"):
-        text = style[key]
-        sample[key] = text if len(text) <= 80 else text[:79] + "…"
     label = style["download"].replace("{quality}", "720p").replace("{count}", "5")
     example = (html.escape(label) if style["output"] == "buttons"
                else link_line(style, label, "https://example.com"))
-    return compose(sample, values, tag_lines(sample, values), [example])
+    result = compose(style, values, tag_lines(style, values), [example])
+    # A settings panel can be a photo caption. Never cut through HTML tags.
+    plain = html.unescape(re.sub(r"<[^>]+>", "", result))
+    if len(plain.encode("utf-16-le")) > 1400:
+        return html.escape(plain[:340]) + "…"
+    return result
 
 
 def font_menu(style, prefix, back):
@@ -515,9 +629,13 @@ def font_menu(style, prefix, back):
         current = style[key + "_font"]
         rows.append([Button(f"{label} · {current}", callback_data=prefix + "font:" + key)])
     rows.append([Button("⬅️ Back", callback_data=back)])
-    return ("🎨 <b>Text style</b>\nTap a line to switch between Regular, <b>Bold</b>, "
-            "<i>Italic</i> and <b><i>Bold italic</i>.\n"
-            "You can also format individual words in the header and footer.", Keyboard(rows))
+    text = (
+        "🎨 <b>Text style</b>\n"
+        "<i>Tap a line to switch between Regular, <b>Bold</b>, <i>Italic</i>, "
+        "<b><i>Bold italic</i></b>, Quote, Bold quote, and Italic quote.</i>\n\n"
+        "<blockquote>Use HTML tags to style individual words in tags, headers, or footers.</blockquote>"
+    )
+    return text, Keyboard(rows)
 
 
 def next_font(style, key):
@@ -535,10 +653,11 @@ def style_rows(style, prefix, edit_prefix, draft=False):
                  Button("✏️ Download label", callback_data=edit_prefix + "download")])
     rows.append([Button("📝 Header", callback_data=edit_prefix + "header"),
                  Button("📝 Footer", callback_data=edit_prefix + "footer")])
-    rows.append([Button("Separator " + (style["separator"] or "(space)"), callback_data=edit_prefix + "separator"),
+    rows.append([btn("↕️ Arrange tags", "order"),
                  btn("🎨 Text style", "fonts")])
     tags = []
-    for key, name in FIELD_NAMES.items():
+    for key in style["order"]:
+        name = FIELD_NAMES[key]
         tag = Button("🏷 " + name + " tag", callback_data=edit_prefix + key)
         if draft:
             rows.append([btn("✏️ " + name, "value:" + key), tag])
@@ -556,6 +675,43 @@ def change_style(style, action):
     raise ValueError("Unknown option.")
 
 
+def move_field(order, action):
+    if action == "order:reset":
+        return list(FIELDS)
+    parts = action.split(":")
+    if len(parts) != 3 or parts[1] not in FIELDS or parts[2] not in ("up", "down"):
+        return None
+    result = list(order)
+    i = result.index(parts[1])
+    j = i + (-1 if parts[2] == "up" else 1)
+    if not 0 <= j < len(result):
+        return None
+    result[i], result[j] = result[j], result[i]
+    return result
+
+
+def order_menu(style, prefix, back, draft=False):
+    scope = "this post only" if draft else "new posts"
+    text = (
+        "↕️ <b>Arrange tags</b>\n"
+        "<i>Use the arrows to move a field up or down.</i>\n\n"
+        f"<blockquote>Changes apply to {scope}.</blockquote>\n"
+        "<i>Missing fields are skipped. Tags in the header or footer stay there.</i>"
+    )
+    rows = []
+    order = style["order"]
+    for i, key in enumerate(order):
+        row = [Button(f"{i+1}. {FIELD_NAMES[key]}", callback_data=prefix + "order")]
+        if i:
+            row.append(Button("↑", callback_data=prefix + "order:" + key + ":up"))
+        if i + 1 < len(order):
+            row.append(Button("↓", callback_data=prefix + "order:" + key + ":down"))
+        rows.append(row)
+    rows.append([Button("Reset order", callback_data=prefix + "order:reset"),
+                 Button("⬅️ Back", callback_data=back)])
+    return text, Keyboard(rows)
+
+
 def settings_menu():
     style = style_defaults()
     auto = db.get_settings().get("automatic_mode", False)
@@ -563,19 +719,28 @@ def settings_menu():
         "title": "Blue Sky", "year": "2025", "language": "Tamil + English",
         "season": "01", "total_episodes": "5", "episodes": "01–05",
     })
-    text = ("🎬 <b>Post mode</b>\nIn Manual mode, use /post to choose each quality. In Automatic mode, send "
-            "videos or documents for one title. The bot sorts them for you.\n\n"
-            "<b>Default style for new posts</b>\n\n" + sample
-            + "\n\nSeason and episode details only appear on series. Use Text style to change fonts.")
-    rows = [[Button(("✓ " if not auto else "") + "Manual", callback_data="set:ap:manual"),
-             Button(("✓ " if auto else "") + "Automatic", callback_data="set:ap:auto")]]
+    hint = ("Send files for one title. Check the preview before posting." if auto else
+            "Turn this on to sort files automatically. Use /post for manual posts while it is off.")
+    text = ("🎬 <b>Auto Post Mode</b>\n<blockquote>" + hint + "</blockquote>\n\n"
+            "<b>Example post</b>\n" + sample
+            + "\n\n<i>New posts use this style. Missing details stay hidden.</i>")
+    rows = [[Button("🟢 Automatic · ON" if auto else "⚪ Automatic · OFF",
+                    callback_data="set:ap:disable" if auto else "set:ap:enable")]]
     rows += style_rows(style, "set:ap:", "edit:ap_")
-    rows += [[Button("📢 My Channel", callback_data="set:direct_share:automatic"),
-              Button("⬅️ Settings", callback_data="set:home")]]
+    rows.append([Button("⬅️ Back", callback_data="set:home")])
     return text, Keyboard(rows)
 
 
 async def update_defaults(cb, action):
+    if action == "order" or action.startswith("order:"):
+        style = style_defaults()
+        if action != "order":
+            order = move_field(style["order"], action)
+            if order is not None:
+                await db.update_setting("ap_order", order)
+                style["order"] = order
+        await safe_edit(cb, *order_menu(style, "set:ap:", "set:automatic"))
+        return await cb.answer()
     if action == "fonts" or action.startswith("font:"):
         if action != "fonts":
             key = action.split(":", 1)[1]
@@ -584,15 +749,15 @@ async def update_defaults(cb, action):
             await db.update_setting("ap_" + key + "_font", next_font(style_defaults(), key))
         await safe_edit(cb, *font_menu(style_defaults(), "set:ap:", "set:automatic"))
         return await cb.answer()
-    if action not in ("manual", "auto", "column", *OUTPUTS):
+    if action not in ("disable", "enable", "column", *OUTPUTS):
         return await cb.answer("Open /settings again for the new controls.")
-    if action in ("manual", "auto"):
-        await db.update_setting("automatic_mode", action == "auto")
+    if action in ("disable", "enable"):
+        await db.update_setting("automatic_mode", action == "enable")
     else:
         key, value = change_style(style_defaults(), action)
         await db.update_setting("ap_" + key, value)
     await safe_edit(cb, *settings_menu())
-    await cb.answer("Saved for new posts")
+    await cb.answer()
 
 
 async def build_output(data, uid, values):
@@ -708,24 +873,30 @@ async def render_preview(client, uid, data, *, fresh=False):
     values, _, missing = detail_fields(data)
     unknown = sum(not f.quality for f in files)
     if not files:
-        text = ("🎬 <b>Automatic post</b>\nSend files for one movie, series or anime in any order. "
-                "I’ll sort them and show a preview after a short pause.\n\n"
-                "<code>Blue Sky (2025) S01E04 Tamil 720p.mkv</code>\n"
-                "<code>Blue Sky 1080p Part 2.mkv</code>\n\n"
-                f"Up to {LIMIT} files. Use /post to see the preview or /cancel to close the draft.")
+        text = (
+            "🎬 <b>Auto Post Mode</b>\n"
+            "<blockquote>Send files for one movie, series, or anime in any order. "
+            "The bot sorts them automatically and shows a preview after a short pause.</blockquote>\n\n"
+            "<b>Examples</b>\n"
+            "<code>Blue Sky (2025) S01E04 Tamil 720p.mkv</code>\n"
+            "<code>Blue Sky 1080p Part 2.mkv</code>\n\n"
+            f"<i>Up to {LIMIT} files. Use /post to preview or /cancel to close.</i>"
+        )
     elif unknown:
-        text = (f"⚠️ <b>Unknown quality for {unknown} of {len(files)} files.</b>\n"
-                "Open Files and choose a quality for each file marked ⚠️.")
+        text = (
+            f"⚠️ <b>Unknown quality ({unknown} of {len(files)} files)</b>\n"
+            "<blockquote>Open <b>Files</b> below and choose a quality for each file marked ⚠️.</blockquote>"
+        )
     else:
         try:
             text, rows = await build_output(data, uid, values)
         except PostTooLong as exc:
-            text = html.escape(str(exc))
+            text = f"⚠️ <b>Post too long</b>\n<blockquote>{html.escape(str(exc))}</blockquote>"
             if poster:
-                text += " You can also remove the image."
+                text += "\n<i>Removing the image increases the text limit.</i>"
         except Exception:
             log.exception("Cannot build automatic links")
-            text = "I could not create the links. Check the storage channel and try /post again."
+            text = "❌ <b>Could not create links.</b>\n<i>Check your storage channel and try /post again.</i>"
         else:
             data["preview"] = (text, list(rows), my_channel())
     image = button(data, "🖼 Change image" if poster else "🖼 Add image", "image")
@@ -754,7 +925,11 @@ async def render_preview(client, uid, data, *, fresh=False):
         rows = [[button(data, "🎨 Customize", "style"), button(data, "Retry", "preview")]]
         if poster:
             rows.append([button(data, "Remove image", "remove_image")])
-        await panel(client, uid, data, "I could not show the preview. Check the image and post length, then try again.", rows, fresh=True)
+        await panel(
+            client, uid, data,
+            "⚠️ <b>Could not show preview.</b>\n<i>Check the image and post length, then try again.</i>",
+            rows, fresh=True,
+        )
 
 
 async def open_post(client, uid):
@@ -799,17 +974,19 @@ async def show_details(client, uid, data, expand=False):
     invalidate(data)
     data["value_back"] = "details:series" if expand else "details"
     values, fields, missing = detail_fields(data, expand)
-    text = ("✏️ <b>Edit details</b>\nTap a field to add or correct it. "
-            "Only this post will change.\n\n")
-    if missing:
-        text += "⚠️ Missing · " + ", ".join(FIELD_NAMES[key] for key in missing)
-        text += "\nYou can leave these blank."
-    else:
-        text += "All visible fields have values."
+    status_line = (
+        "⚠️ <b>Missing:</b> " + ", ".join(FIELD_NAMES[key] for key in missing) + "\n<i>You can leave these blank.</i>"
+        if missing else "✅ <i>All visible fields have values.</i>"
+    )
+    text = (
+        "✏️ <b>Edit details</b>\n"
+        "<i>Tap a field to add or correct it for this post only.</i>\n\n"
+        f"<blockquote>{status_line}</blockquote>"
+    )
     if (values.get("total_episodes") and "total_episodes" not in data["values"]
             and not any(f.total for f in data["files"])):
-        text += ("\n\nI counted the episodes you sent. "
-                 "Tap Total episodes to enter the full season total.")
+        text += ("\n\n<i>I counted the episodes you sent. "
+                 "Tap Total episodes to enter the full season total.</i>")
     rows = []
     for key in fields:
         value = values.get(key) or ("Missing" if key in missing else "Hidden")
@@ -828,9 +1005,12 @@ async def show_style(client, uid, data):
     style = data["style"]
     values = post_values(data)
     sample = short_example(style, values)
-    text = ("🎨 <b>Customize this post</b>\n\n" + sample
-            + "\n\nEdit a value or tag, or tap Text style. "
-              "Use Settings → Post mode to save a style for new posts.")
+    text = (
+        "🎨 <b>Customize this post</b>\n\n"
+        f"{sample}\n\n"
+        "<i>Edit a value or tag, or tap Text style. "
+        "Use Settings → Auto Post Mode to save defaults for new posts.</i>"
+    )
     prefix = f"ap:{data['rev']}:"
     rows = style_rows(style, prefix, prefix + "label:", draft=True)
     rows.append([button(data, "👁 Preview", "preview")])
@@ -854,14 +1034,22 @@ async def show_files(client, uid, data, page):
     if (page + 1) * 8 < len(order):
         nav.append(button(data, "Next ›", f"page:{page+1}"))
     rows.append(nav)
-    await panel(client, uid, data, "📂 <b>Files</b> · Select a file to correct its tags or remove it.", rows)
+    text = (
+        "📂 <b>Uploaded files</b>\n"
+        "<blockquote>Select a file to fix its quality, edit tags, or remove it.</blockquote>"
+    )
+    await panel(client, uid, data, text, rows)
 
 
 async def show_file(client, uid, data, index):
     invalidate(data)
     entry = data["files"][index]
-    text = (f"<b>{html.escape(entry.name)}</b>\n{summary([entry])}\n"
-            "Choose a quality or tap Edit filename to fix the tags. Only this draft will change.")
+    tag_info = summary([entry]) or "No season or part tags"
+    text = (
+        f"📄 <b>{html.escape(entry.name)}</b>\n"
+        f"<blockquote>{html.escape(tag_info)}</blockquote>\n"
+        "<i>Choose a quality or tap Edit filename to fix tags for this draft.</i>"
+    )
     rows = [[button(data, f"{q}p", f"quality:{index}:{q}") for q in heights]
             for heights in ((480, 720, 1080), (360, 540, 2160))]
     rows += [[button(data, "✏️ Edit filename", f"rename:{index}"),
@@ -881,23 +1069,39 @@ async def prompt(client, uid, data, action):
         status = "Hidden" if arg in data["values"] else "⚠️ Missing"
         if current:
             status = html.escape(current[:180]) + ("…" if len(current) > 180 else "")
-        text = (f"✏️ <b>{FIELD_NAMES[arg]}</b>\nCurrent value · {status}\n\n"
-                f"Send a new value, for example <code>{VALUE_EXAMPLES[arg]}</code>.\n"
-                "Use Auto to read the files and captions again, or Hide to leave this field out.")
+        text = (
+            f"✏️ <b>{FIELD_NAMES[arg]}</b>\n"
+            f"<blockquote>Current · {status}</blockquote>\n\n"
+            f"Send a new value, e.g. <code>{VALUE_EXAMPLES[arg]}</code>.\n"
+            "<i>Use Auto to detect from files again, or Hide to leave this field out.</i>"
+        )
         back = data["value_back"]
         rows = [[button(data, "↻ Auto", "restore:" + arg), button(data, "Hide", "hide:" + arg)],
                 [button(data, "⬅️ Back", back), button(data, "👁 Preview", "preview")]]
         data["edit"] = action
         return await panel(client, uid, data, text, rows, data["panel_photo"])
     elif key == "rename":
-        text = "Send the new filename with tags, for example <code>Sky S01E03 720p Part 2.mkv</code>."
+        text = (
+            "✏️ <b>Edit filename</b>\n"
+            "<blockquote>Send the new filename with tags, e.g. "
+            "<code>Sky S01E03 720p Part 2.mkv</code>.</blockquote>"
+        )
     elif key == "channel":
-        text = ("📢 Send the channel ID, e.g. <code>-1001234567890</code>, or forward a channel post. "
-                "This saves My Channel for all admins. Tap My Channel again to publish.")
+        text = (
+            "📢 <b>Set My Channel</b>\n"
+            "<blockquote>Send the channel ID (e.g. <code>-1001234567890</code>) or forward a channel post.</blockquote>\n"
+            "<i>This saves My Channel for all admins. Tap My Channel again to publish.</i>"
+        )
     else:
-        text = "🖼 Send a Telegram photo or a direct HTTPS image URL."
+        text = (
+            "🖼 <b>Post image</b>\n"
+            "<blockquote>Send a Telegram photo or a direct HTTPS image URL.</blockquote>"
+        )
     data["edit"] = action
-    await panel(client, uid, data, text, [[button(data, "⬅️ Preview", "preview")]], fresh=key == "channel")
+    row = [button(data, "⬅️ Preview", "preview")]
+    if key == "label" and arg in ("header", "footer"):
+        row.insert(0, button(data, "Clear " + arg, "clear:" + arg))
+    await panel(client, uid, data, text, [row], fresh=key == "channel")
 
 
 async def edit_input(client, msg, data):
@@ -938,8 +1142,8 @@ async def edit_input(client, msg, data):
         index = int(arg)
         data["files"][index] = parse(data["files"][index].mid, text)
     await preview(client, uid, data, fresh=True)
-    if key == "image" and data["panel_photo"] == data["poster"] and msg.chat.id == uid:
-        # Keep the upload if Telegram rejected the new photo.
+    # Silently clean up the admin's input message; keep photo only if Telegram rejected it.
+    if msg.chat.id == uid and (key != "image" or data["panel_photo"] == data["poster"]):
         await safe_delete_msg(msg)
 
 
@@ -953,19 +1157,23 @@ async def handle_input(client, msg):
         try:
             await edit_input(client, msg, data)
         except ValueError as exc:
-            await client.send_message(uid, html.escape(str(exc)))
+            await reply_input_error(client, msg, f"❌ {html.escape(str(exc))}")
         except Exception:
             log.exception("Automatic draft edit failed")
-            await client.send_message(uid, "Could not save that edit. Use /post to review your draft.")
+            await reply_input_error(client, msg, "❌ Could not save that edit. Use /post to review your draft.")
         return
     media = msg.video or msg.document
     if not media or (getattr(media, "mime_type", "") or "").startswith("image/"):
-        return await client.send_message(uid, "Send videos or documents. Use Add image for a poster, /post to preview.")
+        return await reply_input_error(
+            client, msg, "❌ Send videos or documents. Use <b>Add image</b> for a poster, or /post to preview."
+        )
     if len(data["files"]) >= LIMIT:
-        return await client.send_message(uid, f"Limit reached ({LIMIT}). Finish this draft before starting another.")
+        return await reply_input_error(
+            client, msg, f"⚠️ Limit reached ({LIMIT}). Finish this draft before starting another."
+        )
     if not data.get("prompt_id"):
         try:
-            status = await client.send_message(uid, "Processing...")
+            status = await client.send_message(uid, "⏳ <i>Processing...</i>")
             data["prompt_id"] = status.id
         except Exception:
             log.warning("Could not show upload status", exc_info=True)
@@ -978,7 +1186,12 @@ async def handle_input(client, msg):
         log.exception("Automatic storage failed for message %s", msg.id)
         if not data.get("timer"):
             await clear_processing(client, uid, data)
-        return await msg.reply_text("⚠️ I could not save this file. Check that I can post in the storage channel, then send it again.", quote=True)
+        notice = await msg.reply_text(
+            "⚠️ <b>Could not save this file.</b> Check storage channel permissions and try again.",
+            quote=True,
+        )
+        schedule_delete_msgs(client, notice.chat.id, [notice.id], 6)
+        return
     data["files"].append(entry)
     _schedule(client, uid, data)
     # Only remove the sender's private upload after recording the DB copy.
@@ -1004,10 +1217,12 @@ async def finish(client, cb, uid, data, channel):
         await send_post(client, target, data["poster"], text, markup)
     except Exception:
         log.exception("Automatic post failed")
-        return await client.send_message(uid, "Send failed. Check the image and bot permissions. Your draft is still open.")
+        notice = await client.send_message(
+            uid, "❌ <b>Send failed.</b> Check the image and bot permissions. Your draft is still open."
+        )
+        schedule_delete_msgs(client, notice.chat.id, [notice.id], 6)
+        return
     await clear_input_prompts(client, uid, uid)
-    if channel:
-        await client.send_message(uid, "✅ Sent to My Channel.")
 
 
 @Client.on_callback_query(filters.regex(r"^ap:\d+:"))
@@ -1031,12 +1246,25 @@ async def automatic_callback(client, cb):
             return await clear_input_prompts(client, uid, uid)
         if key == "details":
             return await show_details(client, uid, data, expand=args == ["series"])
+        if key == "clear" and args[0] in ("header", "footer"):
+            data["style"][args[0]] = ""
+            return await preview(client, uid, data)
         if key in ("restore", "hide"):
             if key == "restore":
                 data["values"].pop(args[0], None)
             else:
                 data["values"][args[0]] = ""
             return await preview(client, uid, data)
+        if key == "order":
+            invalidate(data)
+            style = data["style"]
+            if args:
+                order = move_field(style["order"], action)
+                if order is not None:
+                    style["order"] = order
+            prefix = f"ap:{data['rev']}:"
+            text, kb = order_menu(style, prefix, prefix + "style", draft=True)
+            return await panel(client, uid, data, text, kb.inline_keyboard)
         if key in ("fonts", "font"):
             invalidate(data)
             if key == "font":

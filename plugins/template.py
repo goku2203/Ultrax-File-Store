@@ -45,11 +45,14 @@ logger = logging.getLogger("FileStoreBot.Template")
 def layout_menu(in_builder: bool, kind: str, settings: dict) -> Tuple[str, InlineKeyboardMarkup]:
     column = settings.get("template_button_layout") == "column"
     origin = "builder" if in_builder else kind
+    scope = "Applies to this post only." if in_builder else "Applies to all new posts using this template."
     text = (
-        "🎛 <b>Quality button layout</b>\n\n"
-        "<b>Row</b> puts buttons side by side, e.g. [480p] [720p].\n"
-        "<b>Column</b> stacks them, one quality per line.\n\n"
-        + ("Only this draft changes." if in_builder else "Applies to new posts using this template.")
+        "🎛 <b>Button Layout</b>\n\n"
+        "<blockquote>"
+        "• <b>Row:</b> Side by side — <code>[480p] [720p]</code>\n"
+        "• <b>Column:</b> Stacked vertically — one per line"
+        "</blockquote>\n\n"
+        f"<i>{scope}</i>"
     )
     return text, InlineKeyboardMarkup([
         [InlineKeyboardButton(("✅ " if not column else "") + "Row Mode",
@@ -64,7 +67,7 @@ def template_controls(in_builder: bool, kind: str) -> List[InlineKeyboardButton]
     origin = "builder" if in_builder else kind
     return [
         InlineKeyboardButton("👁 Preview", callback_data=f"tpl:preview:{origin}"),
-        InlineKeyboardButton("🎛 Customize Buttons", callback_data=f"tpl:layout:{origin}"),
+        InlineKeyboardButton("🎛 Button Layout", callback_data=f"tpl:layout:{origin}"),
     ]
 
 
@@ -80,36 +83,35 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
     qualities = settings["template_qualities"]
     all_qualities = list(dict.fromkeys(list(qualities) + list(slots.keys())))
 
-    lines = [
-        f"🎬 <b>{kind.title()} Post Builder</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
-    ]
+    info_lines = []
     if title:
-        lines.append(f"📌 <b>Title:</b> {html.escape(title)}")
+        info_lines.append(f"📌 <b>Title:</b> {html.escape(title)}")
     fields = metadata(data, settings)
     for key, val in fields.items():
-        status = "Hidden" if data[key] == "none" else "Auto • waiting for tags"
-        lines.append(f"<b>{key.replace('_', ' ').title()}:</b> {html.escape(val or status)}")
-    if "audio" in fields:
-        lines.append("<i>Auto Audio reads file tags like Tam + Eng. Custom Audio lets you type or hide languages.</i>")
-    if "total_episodes" in fields and data["total_episodes"] == "auto":
-        lines.append("<i>Auto counts tagged episodes in this post. Set Total Episodes for the full season.</i>")
-    lines.append(f"🖼️ <b>Poster:</b> {'✅ Attached' if has_poster else '❌ None'}")
-    lines.append("")
-    lines.append("📂 <b>Quality Slots:</b>")
+        status = "Hidden" if data[key] == "none" else "Auto"
+        info_lines.append(f"• <b>{key.replace('_', ' ').title()}:</b> {html.escape(val or status)}")
+    info_lines.append(f"🖼️ <b>Poster:</b> {'✅ Attached' if has_poster else '❌ None'}")
 
+    slot_lines = []
     for q in all_qualities:
         cnt = len(slots.get(q, []))
-        marker = "👈 <b>ACTIVE (Send files now!)</b>" if q == active_q else ""
-        st = f"✅ ({cnt} file{'s' if cnt != 1 else ''})" if cnt else "⬜ Empty"
-        lines.append(f"  • <b>{html.escape(q)}:</b> {st} {marker}")
+        marker = " <b>← Active</b>" if q == active_q else ""
+        st = f"✅ {cnt} file{'s' if cnt != 1 else ''}" if cnt else "⬜ Empty"
+        slot_lines.append(f"• <b>{html.escape(q)}:</b> {st}{marker}")
 
-    if active_q:
-        lines.append(
-            f"\n📤 <i>Send files now for <b>{html.escape(active_q)}</b> (auto-deleted after saving)!</i>"
-        )
-    else:
-        lines.append("\n👇 <i>Tap a quality button below, then send file(s) for it!</i>")
+    tip = (
+        f"<i>Send files now for <b>{html.escape(active_q)}</b>. Uploads auto-clean after saving.</i>"
+        if active_q
+        else "<i>Tap a quality below, then send your files.</i>"
+    )
+
+    text = (
+        f"🎬 <b>{kind.title()} Post Builder</b>\n\n"
+        f"<blockquote>{chr(10).join(info_lines)}</blockquote>\n\n"
+        "📂 <b>Quality Slots</b>\n"
+        f"{chr(10).join(slot_lines)}\n\n"
+        f"{tip}"
+    )
 
     buttons = []
     width = 1 if data["layout"] == "column" else 3
@@ -147,30 +149,30 @@ def build_template_dashboard(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
             InlineKeyboardButton("🗑️ Cancel", callback_data="tpl:cancel"),
         ]
     )
-    return "\n".join(lines), InlineKeyboardMarkup(buttons)
+    return text, InlineKeyboardMarkup(buttons)
 
 
 def edit_menu(data):
     field = data["editing"]
     rows = []
     if field == "title":
-        text = "✏️ <b>Title</b>\nSend the new title, e.g. <code>Tomb Raider</code>."
+        text = "✏️ <b>Edit Title</b>\n<i>Send the new title, e.g. <code>Tomb Raider</code>.</i>"
     else:
         example, detected = {
             "audio": (audio_labels("Tamil | Hin | Tel | Eng | Jap", data["audio_full"]),
                       "Tam.Eng.mkv → Tamil + English"),
             "season": ("02", "S02E05 → 02"),
             "episode": ("01-08", "S02E05 → 05"),
-            "total_episodes": ("12", "E01 to E08 → 8 unique episodes"),
+            "total_episodes": ("12", "E01 to E08 → 8 episodes"),
         }[field]
         text = (
-            f"<b>{FIELD_NAMES[field]}</b>\n\n"
-            f"<b>Custom</b> — type a value, e.g. <code>{example}</code>.\n"
-            f"<code>auto</code> reads file tags, e.g. {detected}.\n"
-            "<code>none</code> hides this field for this post."
+            f"✏️ <b>{FIELD_NAMES[field]}</b>\n\n"
+            f"<blockquote><b>Custom:</b> <code>{example}</code>\n"
+            f"<b>Auto:</b> {detected}</blockquote>\n\n"
+            "<i>Send a value, <code>auto</code> to detect, or <code>none</code> to hide.</i>"
         )
-        rows.append([InlineKeyboardButton("🔍 Auto detect", callback_data=f"tpl:auto:{field}"),
-                     InlineKeyboardButton("Hide for this post", callback_data=f"tpl:none:{field}")])
+        rows.append([InlineKeyboardButton("🔍 Auto Detect", callback_data=f"tpl:auto:{field}"),
+                     InlineKeyboardButton("Hide", callback_data=f"tpl:none:{field}")])
         if field == "audio":
             label = "Full names" if data["audio_full"] else "Short tags"
             rows.append([InlineKeyboardButton("Audio format: " + label, callback_data="tpl:audio_format")])
@@ -186,9 +188,13 @@ async def _start_builder_session(client: Client, chat_id: int, user_id: int) -> 
     menu = InlineKeyboardMarkup([
         [InlineKeyboardButton("🎬 Movie", callback_data="tpl:kind:movie"),
          InlineKeyboardButton("📺 Series", callback_data="tpl:kind:series")],
-        [InlineKeyboardButton("Cancel", callback_data="tpl:cancel")],
+        [InlineKeyboardButton("❌ Cancel", callback_data="tpl:cancel")],
     ])
-    sent = await client.send_message(chat_id, "🎬 <b>Post Builder</b>\nChoose Movie for a single film or Series for episodes.", reply_markup=menu)
+    sent = await client.send_message(
+        chat_id,
+        "🎬 <b>Post Builder</b>\n<blockquote><i>Select Movie for a single title or Series for episodes.</i></blockquote>",
+        reply_markup=menu,
+    )
     USER_STATES[user_id] = {"mode": "tpl_kind", "data": {
         "title": "", "poster": "", "slots": {}, "active_quality": None,
         "cleanup_ids": [], "dash_chat_id": chat_id, "dash_msg_id": sent.id,
@@ -259,7 +265,6 @@ def _render_post(data: dict, settings: dict, built_slots: List[Tuple[str, str]])
 
     final_text = "\n\n".join(parts)
     if not final_text:
-        # Fallback if button mode is ON and no header/footer set
         final_text = "\n\n".join(
             f"<b>{html.escape(q)} - {u}</b>" for q, u in built_slots
         )
@@ -281,8 +286,10 @@ async def _preview(client: Client, cb: CallbackQuery, data: dict) -> None:
 
     samples = [(q, f"https://example.com/{i}") for i, q in enumerate(qualities, 1)]
     if not data.get("title"):
-        data = dict(data, title="Sample Title", audio_full=settings["template_audio_full"], languages={"Tamil", "Eng"}, seasons={1},
-                    episode_ids={(1, i) for i in range(1, 9)})
+        data = dict(
+            data, title="Sample Title", audio_full=settings["template_audio_full"],
+            languages={"Tamil", "Eng"}, seasons={1}, episode_ids={(1, i) for i in range(1, 9)},
+        )
     text, rows = _render_post(data, settings, samples)
     rows.append([InlineKeyboardButton("✖ Close Preview", callback_data="tpl:dismiss")])
     markup = InlineKeyboardMarkup(rows)
@@ -411,8 +418,12 @@ async def _template_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         for field in metadata(draft):
             draft[field] = "auto"
         state["mode"] = "tpl_title"
-        await safe_edit(cb, f"✏️ Send the <b>{kind.title()} title</b>, e.g. <code>Tomb Raider</code>.\n"
-                            "You can also send a poster photo with the title as its caption.\n/cancel")
+        await safe_edit(
+            cb,
+            f"✏️ <b>{kind.title()} Title</b>\n"
+            "<blockquote><i>Send the title (e.g. <code>Tomb Raider</code>), or send a poster photo with the title as caption.</i></blockquote>\n"
+            "<i>Send /cancel to abort.</i>",
+        )
         return await cb.answer()
 
     if mode == "tpl_edit" and data == "tpl:back":
@@ -438,7 +449,7 @@ async def _template_action(client: Client, cb: CallbackQuery, user_id: int) -> N
             if draft[field] == "none":
                 return await cb.answer("Hidden for this post.")
             value = metadata(draft, settings)[field]
-            return await cb.answer(f"Detected {value}" if value else "Waiting for file tags. You can also enter a custom value.")
+            return await cb.answer(f"Detected {value}" if value else "Waiting for file tags.")
         if data == "tpl:audio_format":
             draft["audio_full"] = not draft["audio_full"]
         state["mode"] = "tpl_edit"
@@ -462,14 +473,14 @@ async def _template_action(client: Client, cb: CallbackQuery, user_id: int) -> N
     if data == "tpl:add_custom":
         state["mode"] = "tpl_custom_quality"
         await cb.answer()
-        p = await cb.message.reply_text("✨ Send your <b>Custom Quality Label</b> (e.g. <code>4K UHD</code>):")
+        p = await cb.message.reply_text("✨ <b>Custom Quality</b>\n<i>Send a label (e.g. <code>4K UHD</code>).</i>")
         state["data"].setdefault("cleanup_ids", []).append(p.id)
         return
 
     if data == "tpl:ask_poster":
         state["mode"] = "tpl_poster"
         await cb.answer()
-        p = await cb.message.reply_text("🖼️ Send a <b>Poster Photo</b> or image URL, e.g. <code>https://example.com/poster.jpg</code>.")
+        p = await cb.message.reply_text("🖼️ <b>Poster Image</b>\n<i>Send a photo or direct image URL.</i>")
         state["data"].setdefault("cleanup_ids", []).append(p.id)
         return
 
@@ -484,13 +495,13 @@ async def _template_action(client: Client, cb: CallbackQuery, user_id: int) -> N
         ]
         if missing:
             return await cb.answer("No tags found for " + ", ".join(missing)
-                                   + ". Set manually or choose none to hide.", show_alert=True)
+                                   + ". Set manually or hide.", show_alert=True)
         await cb.answer("Building post...")
         try:
             await generate_final_template_post(client, cb.message.chat.id, user_id)
         except Exception:
             logger.exception("Post generation or share menu failed")
-            await client.send_message(user_id, "Could not finish. Check the template, post length and bot permissions.")
+            await client.send_message(user_id, "❌ Could not finish. Check the template and bot permissions.")
 
 
 async def handle_template_state(client: Client, msg: Message, state: dict) -> None:
@@ -504,7 +515,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
     if mode == "tpl_share":
         return await choose_destination(client, msg, data)
     if mode == "tpl_kind":
-        return await reply_input_error(client, msg, "Choose Movie or Series first.")
+        return await reply_input_error(client, msg, "❌ Choose Movie or Series first.")
 
     async def _refresh_dash() -> None:
         t, kb = build_template_dashboard(user_id)
@@ -521,7 +532,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
     if mode == "tpl_title":
         title = (msg.text or msg.caption or "").strip()
         if not title or len(title) > 300:
-            await reply_input_error(client, msg, "❌ Send a title of 1–300 characters.")
+            await reply_input_error(client, msg, "❌ Invalid title. Send 1–300 characters.")
             return
         data["title"] = title
         if msg.photo:
@@ -545,7 +556,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
             else:
                 data[field] = validate_default(field, text)
         except ValueError as exc:
-            return await reply_input_error(client, msg, str(exc))
+            return await reply_input_error(client, msg, f"❌ {html.escape(str(exc))}")
         state["mode"] = "tpl_collect"
         await safe_delete_msg(msg)
         await _refresh_dash()
@@ -554,7 +565,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
     if mode == "tpl_custom_quality":
         q = (msg.text or "").strip()
         if not q or len(q.encode()) > 56:
-            await reply_input_error(client, msg, "❌ Send a quality label of 1–56 bytes.")
+            await reply_input_error(client, msg, "❌ Invalid quality label (1–56 bytes).")
             return
         data["active_quality"] = q
         data["slots"].setdefault(q, [])
@@ -571,7 +582,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
         elif msg.text and msg.text.startswith("http"):
             data["poster"] = msg.text.strip()
         else:
-            await reply_input_error(client, msg, "❌ Send a Photo or Image URL.")
+            await reply_input_error(client, msg, "❌ Invalid image. Send a photo or image URL.")
             return
         state["mode"] = "tpl_collect"
         cids = data.get("cleanup_ids", []) + [msg.id]
@@ -584,7 +595,7 @@ async def handle_template_state(client: Client, msg: Message, state: dict) -> No
         active_q = data.get("active_quality")
         if not active_q:
             await reply_input_error(
-                client, msg, "👆 Tap a quality button (e.g. <b>480p / 720p / 1080p</b>) first!"
+                client, msg, "❌ Select a quality button first (e.g. <b>480p / 720p / 1080p</b>)."
             )
             return
         db_id = await store_message_in_db_channel(client, msg)
